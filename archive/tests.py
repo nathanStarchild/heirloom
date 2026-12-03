@@ -1,6 +1,7 @@
 import datetime
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import ProtectedError
 from django.test import SimpleTestCase, TestCase
 
@@ -159,16 +160,18 @@ class ItemPeopleTests(ItemTestCase):
     def test_cannot_remove_last_person(self):
         item = Item(title="x")
         item.save_with_people([self.bob])
-        with self.assertRaises(ValidationError):
-            item.associated_people.remove(self.bob)
-        with self.assertRaises(ValidationError):
-            item.associated_people.clear()
-        with self.assertRaises(ValidationError):
-            self.bob.associated_items.remove(item)
-        with self.assertRaises(ValidationError):
-            self.bob.associated_items.clear()
-        with self.assertRaises(ValidationError):
-            item.save_with_people([])
+        # Each attempt gets its own savepoint: m2m remove/clear use a
+        # savepoint-less atomic block that breaks the surrounding test transaction.
+        attempts = [
+            lambda: item.associated_people.remove(self.bob),
+            lambda: item.associated_people.clear(),
+            lambda: self.bob.associated_items.remove(item),
+            lambda: self.bob.associated_items.clear(),
+            lambda: item.save_with_people([]),
+        ]
+        for attempt in attempts:
+            with self.assertRaises(ValidationError), transaction.atomic():
+                attempt()
         self.assertEqual(item.associated_people.count(), 1)
 
     def test_cannot_clear_primary_without_associated(self):

@@ -30,6 +30,18 @@ The project uses SQLite (`db.sqlite3`), which is created locally and ignored by
 Git. Local media and staging files are stored under `media/` and `staging/`;
 these are also ignored.
 
+## Data model notes
+
+- Items have a primary `person` and/or `associated_people`; at least one is
+  required. Create or change an Item's people with
+  `item.save_with_people(associated_people)` (validates and saves atomically) or
+  `item.replace_associated_people(people)`. Avoid `associated_people.set()`,
+  which removes before adding and can be rejected.
+- `date_*` and `associated_date_*` bounds are derived in `Item.save()`.
+  `QuerySet.update()`/`bulk_update()` on those fields are rejected; save each
+  Item instead.
+- People, document types and items with photos are protected from deletion.
+
 ## Environment configuration
 
 The application reads these environment variables at startup and refuses to
