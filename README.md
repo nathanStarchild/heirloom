@@ -60,6 +60,30 @@ database on every run).
   Item instead.
 - People, document types and items with photos are protected from deletion.
 
+## Photos and Drive uploads
+
+Photos are added from the Item page (`POST /items/<pk>/photos/`, one or more
+`image/*` files). Each is streamed to the staging directory with its MD5 and
+saved as a `pending` Photo; staging never contacts Google. The Item page then
+uploads pending photos one at a time (`POST /photos/<pk>/upload/`) and shows
+pending, uploading, uploaded or failed (with the error and a **Retry** button).
+
+- Each Item gets its own subfolder in the archive root, created on its first
+  upload. Files and folders are referenced by Drive ID, so renaming or moving
+  them in Drive is safe.
+- A photo is marked `uploaded` only after Drive confirms the checksum and size.
+  Only then is the staged copy deleted; the app then streams it from Drive
+  (`GET /photos/<pk>/file/`).
+- Retries are safe: each photo has a pre-generated Drive file ID, so a lost
+  response never creates a second copy.
+- After an outage or crash, run `python manage.py upload_pending` to upload every
+  pending, failed and stale (over 15 minutes) uploading photo.
+- The app never deletes, trashes or re-shares anything in Drive.
+
+The Python code in `archive/photos.py` (`stage_photo`, `upload_photo`) is the
+shared service; `archive/drive.py` is the only module that imports Google
+libraries. Tests use an in-memory fake and a temporary staging directory.
+
 ## Frontend assets
 
 Pages extend `templates/base_page.html`. Shared JavaScript lives in

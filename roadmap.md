@@ -170,16 +170,16 @@ Do this once, after the `drive_authorize` command in step 3 exists. Any Google a
 
 ### 3. Drive client and `drive_authorize` command
 
-- [ ] Create `archive/drive.py` with a thin `DriveClient` class. It is the only code that imports Google libraries, so tests can substitute an in-memory `FakeDriveClient`. Build credentials as `google.oauth2.credentials.Credentials(token=None, refresh_token=..., client_id=..., client_secret=..., token_uri="https://oauth2.googleapis.com/token", scopes=[DRIVE_FILE_SCOPE])` and a service with `googleapiclient.discovery.build("drive", "v3", credentials=..., cache_discovery=False)`. Service objects are not thread-safe, so create a new `DriveClient` per operation or request rather than sharing one globally. Provide a `get_drive_client()` factory that raises a clear error when Drive is not configured.
-- [ ] `DriveClient` methods:
+- [x] Create `archive/drive.py` with a thin `DriveClient` class. It is the only code that imports Google libraries, so tests can substitute an in-memory `FakeDriveClient`. Build credentials as `google.oauth2.credentials.Credentials(token=None, refresh_token=..., client_id=..., client_secret=..., token_uri="https://oauth2.googleapis.com/token", scopes=[DRIVE_FILE_SCOPE])` and a service with `googleapiclient.discovery.build("drive", "v3", credentials=..., cache_discovery=False)`. Service objects are not thread-safe, so create a new `DriveClient` per operation or request rather than sharing one globally. Provide a `get_drive_client()` factory that raises a clear error when Drive is not configured.
+- [x] `DriveClient` methods:
   - `generate_id()` uses `files().generateIds(count=1, space="drive", type="files")`.
   - `get_file(file_id)` returns metadata (`id, name, mimeType, md5Checksum, size, trashed, parents`) or `None` on a 404.
   - `create_folder(file_id, name, parent_id)` creates a folder with mimeType `application/vnd.google-apps.folder`.
   - `upload_file(file_id, name, parent_id, path, mimetype, app_properties)` uses `MediaFileUpload(path, mimetype=..., resumable=True, chunksize=8 * 1024 * 1024)` and calls `next_chunk()` until done, requesting `fields="id,md5Checksum,size"`.
   - `open_media(file_id)` returns a streaming response for `alt=media` using `google.auth.transport.requests.AuthorizedSession`.
   - `create_folder` and `upload_file` treat HTTP 409 (ID already used) as "already exists" and return `get_file(file_id)`.
-- [ ] The app must never call Drive delete, trash, or permission-changing endpoints. Add a test or comment guarding this.
-- [ ] Add the `archive/management/commands/drive_authorize.py` management command:
+- [x] The app must never call Drive delete, trash, or permission-changing endpoints. Add a test or comment guarding this.
+- [x] Add the `archive/management/commands/drive_authorize.py` management command:
   - Use `google_auth_oauthlib.flow.InstalledAppFlow.from_client_config` with the env client ID and secret, `auth_uri` `https://accounts.google.com/o/oauth2/auth`, `token_uri` `https://oauth2.googleapis.com/token`, and the `drive.file` scope.
   - Call `run_local_server(port=0, access_type="offline", prompt="consent")` to guarantee a refresh token. Support `--no-browser`, which prints the URL to open on the same laptop.
   - Unless `--folder-id` is given, create a folder named `Heirloom archive` in the user's My Drive root (or `--folder-name`).
@@ -195,16 +195,16 @@ Add these fields and generate a migration; existing Photo rows (there should be 
 | **Item** | `drive_folder_id` (`CharField`, blank): the Item's Drive subfolder ID, set the first time a photo of the Item uploads. Not user-editable. |
 | **Photo** | `upload_id` (`UUIDField`, default `uuid.uuid4`, unique, not editable), `status` (`TextChoices`: `pending`, `uploading`, `uploaded`, `failed`; default `pending`; indexed), `staged_file` (`FileField`, blank, using a callable returning a `FileSystemStorage` rooted at the staging directory; name `<upload_id><ext>`), `original_filename`, `content_type`, `size` (`PositiveBigIntegerField`), `md5` (32 hex characters, computed during staging), `drive_file_id` (blank), `upload_attempts` (default 0), `upload_started_at` and `uploaded_at` (nullable `DateTimeField`), and `upload_error` (`TextField`, blank). |
 
-- [ ] Add a `CheckConstraint` requiring `drive_file_id` to be non-empty when `status` is `uploaded`.
-- [ ] Record Drive IDs with conditional queryset updates such as `Item.objects.filter(pk=..., drive_folder_id="").update(...)` so concurrent requests cannot overwrite each other. Re-read the row afterwards. These updates do not touch the date fields, so skipping `Item.save()` is safe here; note this beside the code.
-- [ ] Keep `Photo.item` as `PROTECT`. Deletion workflows remain deferred.
+- [x] Add a `CheckConstraint` requiring `drive_file_id` to be non-empty when `status` is `uploaded`.
+- [x] Record Drive IDs with conditional queryset updates such as `Item.objects.filter(pk=..., drive_folder_id="").update(...)` so concurrent requests cannot overwrite each other. Re-read the row afterwards. These updates do not touch the date fields, so skipping `Item.save()` is safe here; note this beside the code.
+- [x] Keep `Photo.item` as `PROTECT`. Deletion workflows remain deferred.
 
 ### 5. Staging and upload service
 
 Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 will call:
 
-- [ ] `stage_photo(item, uploaded_file, title="") -> Photo` streams the upload to a temporary file in the staging directory while computing MD5 and size. It then calls `fsync`, moves the file into place with `os.replace`, and creates the Photo with status `pending` and `order` set to one more than the Item's highest existing order (or 0), inside a transaction. Accept `image/*` content types only. Do not resize or recompress, and do not set an app-level size limit. If the database write fails, remove the staged file.
-- [ ] `upload_photo(photo, client=None) -> Photo` runs synchronously in the caller's thread:
+- [x] `stage_photo(item, uploaded_file, title="") -> Photo` streams the upload to a temporary file in the staging directory while computing MD5 and size. It then calls `fsync`, moves the file into place with `os.replace`, and creates the Photo with status `pending` and `order` set to one more than the Item's highest existing order (or 0), inside a transaction. Accept `image/*` content types only. Do not resize or recompress, and do not set an app-level size limit. If the database write fails, remove the staged file.
+- [x] `upload_photo(photo, client=None) -> Photo` runs synchronously in the caller's thread:
   1. **Claim** the photo with one conditional update: set `status=uploading`, `upload_started_at=now`, increment `upload_attempts`, and clear `upload_error`. It matches only if `status` is `pending` or `failed`, or `uploading` with `upload_started_at` older than `STALE_UPLOAD_MINUTES = 15`. If no row matches, return the current state without uploading; this prevents duplicate concurrent uploads.
   2. **Item folder:** If `item.drive_folder_id` is empty, store `client.generate_id()` with a conditional update. If `get_file` returns `None`, create the folder with that ID inside `GOOGLE_DRIVE_FOLDER_ID`, named `"{item.pk:05d} {item.title}"`.
   3. **File ID:** If `photo.drive_file_id` is empty, store a generated ID before uploading. Pre-generated IDs make retries idempotent: a retry cannot create a second copy.
@@ -212,19 +212,19 @@ Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 wi
   5. **Upload** with name `"{item.pk:05d}-{order:02d} {item.title}{ext}"`, the Item folder as parent, and `appProperties` `{"heirloom_item_id": ..., "heirloom_upload_id": ...}` to aid future recovery. Sanitise `/` and control characters in names and truncate titles to keep names under 150 characters.
   6. **Verify** that Drive's `md5Checksum` and `size` match the local values and that the file is not trashed. On a match, set `status=uploaded` and `uploaded_at`. After the transaction commits, delete the staged file and clear `staged_file`. On a mismatch, set `failed` with a clear error, clear `drive_file_id` so the next retry uploads under a fresh ID, and keep the local file. For a trashed file, ask the user to restore it from Drive's trash.
   7. On any exception (`HttpError`, `google.auth.exceptions.RefreshError` or `TransportError`, `OSError`, timeouts, or Drive not configured), set `failed` with a short, user-facing `upload_error` and keep the staged file. Log the full exception without secrets. For a `RefreshError`, tell the user to re-run `drive_authorize`.
-- [ ] Never mark `uploaded` without a successful verification response from Drive.
+- [x] Never mark `uploaded` without a successful verification response from Drive.
 
 ### 6. Views, Item page, and recovery command
 
-- [ ] **Stage:** `POST /items/<pk>/photos/` takes a multi-file `<input type="file" accept="image/*" multiple>` form in the Item page's photo section. It stages each file in submitted order, then redirects back to the Item page. Staging must return quickly; it does not upload.
-- [ ] **Upload or retry:** `POST /photos/<pk>/upload/` calls `upload_photo` and returns JSON: `id`, `status`, `upload_error`, `drive_url`. On load, the Item page JavaScript uploads each `pending` photo one at a time through this endpoint. Show status badges (pending, uploading, uploaded, failed with the error), a **Retry** button on failed photos, and a toast for failures. Use the `base.js` fetch helper and pass URLs through `data-` attributes.
-- [ ] **Photo file:** `GET /photos/<pk>/file/` serves the staged file with `FileResponse` when present. Otherwise, for an uploaded photo, it streams from Drive with `StreamingHttpResponse` and `Cache-Control: private, max-age=86400`, because content never changes for a photo. It returns 404 otherwise.
-- [ ] **Item page display:** Show photos in order as lazy-loaded `<img>` elements using the photo file endpoint, with an "Open in Drive" link to `https://drive.google.com/file/d/<id>/view`. That link works for anyone the folder is shared with. Thumbnails are a Phase 4 concern.
-- [ ] **Recovery command:** Add `python manage.py upload_pending`, which uploads every `pending`, `failed`, and stale `uploading` photo in order and prints a summary. It is used after an outage or crash.
+- [x] **Stage:** `POST /items/<pk>/photos/` takes a multi-file `<input type="file" accept="image/*" multiple>` form in the Item page's photo section. It stages each file in submitted order, then redirects back to the Item page. Staging must return quickly; it does not upload.
+- [x] **Upload or retry:** `POST /photos/<pk>/upload/` calls `upload_photo` and returns JSON: `id`, `status`, `upload_error`, `drive_url`. On load, the Item page JavaScript uploads each `pending` photo one at a time through this endpoint. Show status badges (pending, uploading, uploaded, failed with the error), a **Retry** button on failed photos, and a toast for failures. Use the `base.js` fetch helper and pass URLs through `data-` attributes.
+- [x] **Photo file:** `GET /photos/<pk>/file/` serves the staged file with `FileResponse` when present. Otherwise, for an uploaded photo, it streams from Drive with `StreamingHttpResponse` and `Cache-Control: private, max-age=86400`, because content never changes for a photo. It returns 404 otherwise.
+- [x] **Item page display:** Show photos in order as lazy-loaded `<img>` elements using the photo file endpoint, with an "Open in Drive" link to `https://drive.google.com/file/d/<id>/view`. That link works for anyone the folder is shared with. Thumbnails are a Phase 4 concern.
+- [x] **Recovery command:** Add `python manage.py upload_pending`, which uploads every `pending`, `failed`, and stale `uploading` photo in order and prints a summary. It is used after an outage or crash.
 
 ### 7. Verification
 
-- [ ] Add tests using `FakeDriveClient` and a temporary `HEIRLOOM_STAGING_DIR` (`override_settings`). Do not make real network calls in tests. Cover:
+- [x] Add tests using `FakeDriveClient` and a temporary `HEIRLOOM_STAGING_DIR` (`override_settings`). Do not make real network calls in tests. Cover:
   - environment validation, including partial configuration;
   - staging (checksum, ordering, and non-image rejection);
   - a successful upload that deletes the staged file and creates the Item folder once across two photos;
@@ -244,7 +244,7 @@ Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 wi
   - disconnect the network mid-upload, confirm the failure state and kept file, reconnect, and retry;
   - stop the server during an upload, restart, and run `upload_pending`;
   - rename and move the archive folder in Drive and confirm uploads still work.
-- [ ] Run `manage.py check`, the targeted tests, and the Black pre-commit hook.
+- [x] Run `manage.py check`, the targeted tests, and the Black pre-commit hook.
 
 **Exit:** A selected file is staged locally, reaches the Item's subfolder in the sister's Drive with a verified checksum, and stays linked to the right Photo. The local copy is deleted only after verification. A failed or interrupted upload is visible and can be retried without creating duplicates.
 

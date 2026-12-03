@@ -80,8 +80,36 @@
 
 <section class="card mt-4">
   <h2 class="card-header fs-6"><i class="bi bi-camera" aria-hidden="true"></i> Photos</h2>
-  <div class="card-body text-body-secondary">
-    {% if item and not form %}Photo capture will be added in a later phase.{% else %}Save the item before adding photos.{% endif %}
+  <div class="card-body">
+    {% if item and not form %}
+    <form method="post" action="{% url 'archive:photo_stage' item.pk %}" enctype="multipart/form-data" class="row g-2 align-items-center mb-3">
+      {% csrf_token %}
+      <div class="col-sm">
+        <input type="file" name="photos" class="form-control" accept="image/*" multiple required aria-label="Photos to add">
+      </div>
+      <div class="col-sm-auto">
+        <button type="submit" class="btn btn-primary"><i class="bi bi-upload" aria-hidden="true"></i> Add photos</button>
+      </div>
+    </form>
+    <ul class="list-unstyled mb-0" id="photo-list">
+      {% for photo in item.photos.all %}
+      <li class="mb-3" data-photo data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+          <span class="badge" data-badge>{{ photo.get_status_display }}</span>
+          <span>{{ photo.title|default:photo.original_filename }}</span>
+          <a class="small{% if not photo.drive_url %} d-none{% endif %}" data-drive-link href="{{ photo.drive_url }}" target="_blank" rel="noopener">Open in Drive</a>
+          <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-retry>Retry</button>
+        </div>
+        <div class="small text-danger" data-error>{{ photo.upload_error }}</div>
+        <img src="{% url 'archive:photo_file' photo.pk %}" loading="lazy" class="img-fluid rounded border" alt="{{ photo.title|default:photo.original_filename }}">
+      </li>
+      {% empty %}
+      <li class="text-body-secondary">No photos yet.</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <span class="text-body-secondary">Save the item before adding photos.</span>
+    {% endif %}
   </div>
 </section>
 {% endblock %}
@@ -90,5 +118,66 @@
 {% if form %}
 <script src="{% static 'archive/js/picker.js' %}"></script>
 <script>initPickers();</script>
+{% elif item %}
+<script>
+  (function () {
+    const BADGES = {
+      pending: "text-bg-secondary",
+      uploading: "text-bg-info",
+      uploaded: "text-bg-success",
+      failed: "text-bg-danger",
+    };
+    const LABELS = { pending: "Pending", uploading: "Uploading", uploaded: "Uploaded", failed: "Failed" };
+
+    function render($li, result) {
+      $li.attr("data-status", result.status);
+      $li.find("[data-badge]")
+        .attr("class", `badge ${BADGES[result.status] || "text-bg-secondary"}`)
+        .text(LABELS[result.status] || result.status);
+      $li.find("[data-error]").text(result.upload_error || "");
+      $li.find("[data-retry]").toggleClass("d-none", result.status !== "failed");
+      $li.find("[data-drive-link]")
+        .toggleClass("d-none", !result.drive_url)
+        .attr("href", result.drive_url || "#");
+    }
+
+    async function upload($li) {
+      render($li, { status: "uploading" });
+      let result;
+      try {
+        result = await fetchJSON($li.attr("data-upload-url"), { method: "POST" });
+      } catch (error) {
+        render($li, { status: "failed", upload_error: "Could not reach the server." });
+        return;
+      }
+      if (!result.data) {
+        render($li, { status: "failed", upload_error: "The upload request failed." });
+        return;
+      }
+      render($li, result.data);
+      if (result.data.status === "failed") {
+        showMessage(result.data.upload_error || "A photo failed to upload.", "error");
+      }
+    }
+
+    $("#photo-list [data-retry]").on("click", function () {
+      upload($(this).closest("[data-photo]"));
+    });
+    $("#photo-list [data-photo]").each(function () {
+      render($(this), {
+        status: $(this).attr("data-status"),
+        upload_error: $(this).find("[data-error]").text(),
+        drive_url: $(this).find("[data-drive-link]").attr("href"),
+      });
+    });
+
+    // Upload pending photos one at a time.
+    (async function () {
+      for (const li of $("#photo-list [data-photo][data-status='pending']").get()) {
+        await upload($(li));
+      }
+    })();
+  })();
+</script>
 {% endif %}
 {% endblock %}

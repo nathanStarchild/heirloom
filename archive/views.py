@@ -1,10 +1,19 @@
+import logging
+
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db.models import Count
-from django.http import JsonResponse
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponse,
+    JsonResponse,
+    StreamingHttpResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from .drive import DriveNotConfigured, get_drive_client
 from .forms import (
     AliasForm,
     ItemForm,
@@ -13,7 +22,8 @@ from .forms import (
     PersonForm,
     PersonQuickForm,
 )
-from .models import Alias, DocumentType, Item, Language, Person
+from .models import Alias, DocumentType, Item, Language, Person, Photo
+from .photos import PhotoStagingError, stage_photo, upload_photo
 
 SEARCH_LIMIT = 20
 MATCH_LIMIT = 10
@@ -131,6 +141,9 @@ def alias_delete(request, pk):
     alias.delete()
     messages.success(request, "Alias removed.")
     return redirect(alias.person)
+
+
+logger = logging.getLogger(__name__)
 
 
 def _item_page(request, form=None, item=None):
@@ -256,3 +269,67 @@ def document_type_search(request):
 @require_POST
 def document_type_create(request):
     return _name_create(request, DocumentType)
+
+
+@require_POST
+def photo_stage(request, pk):
+    item = get_object_or_404(Item, pk=pk)
+    files = request.FILES.getlist("photos")
+    if not files:
+        messages.error(request, "Choose at least one photo.")
+    staged = 0
+    for uploaded_file in files:
+        try:
+            stage_photo(item, uploaded_file)
+            staged += 1
+        except PhotoStagingError as error:
+            messages.error(request, str(error))
+    if staged:
+        messages.success(request, f"Added {staged} photo{'s' if staged != 1 else ''}.")
+    return redirect(item)
+
+
+def _photo_json(photo):
+    return {
+        "id": photo.pk,
+        "status": photo.status,
+        "upload_error": photo.upload_error,
+        "drive_url": photo.drive_url,
+    }
+
+
+@require_POST
+def photo_upload(request, pk):
+    photo = get_object_or_404(Photo.objects.select_related("item"), pk=pk)
+    return JsonResponse(_photo_json(upload_photo(photo)))
+
+
+@require_GET
+def photo_file(request, pk):
+    photo = get_object_or_404(Photo, pk=pk)
+    content_type = photo.content_type or "application/octet-stream"
+    if photo.staged_file:
+        try:
+            return FileResponse(photo.staged_file.open("rb"), content_type=content_type)
+        except FileNotFoundError:
+            pass
+    if photo.status != Photo.Status.UPLOADED or not photo.drive_file_id:
+        raise Http404("This photo has no file available.")
+    try:
+        upstream = get_drive_client().open_media(photo.drive_file_id)
+    except DriveNotConfigured:
+        raise Http404("Google Drive is not configured.")
+    except Exception:
+        logger.exception("Could not fetch photo %s from Drive", photo.pk)
+        return HttpResponse("Could not fetch the photo from Google Drive.", status=502)
+
+    def stream():
+        try:
+            yield from upstream.iter_content(chunk_size=64 * 1024)
+        finally:
+            upstream.close()
+
+    response = StreamingHttpResponse(stream(), content_type=content_type)
+    # A photo's content never changes once uploaded.
+    response["Cache-Control"] = "private, max-age=86400"
+    return response

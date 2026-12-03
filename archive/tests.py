@@ -1,6 +1,11 @@
 import datetime
+import hashlib
 import json
 import re
+import tempfile
+from io import StringIO
+from pathlib import Path
+from unittest import mock
 
 from django import forms
 from django.contrib import messages
@@ -8,15 +13,26 @@ from django.contrib.messages.middleware import MessageMiddleware
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.contrib.staticfiles import finders
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import CommandError, call_command
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.template.loader import render_to_string
 from django.templatetags.static import static
-from django.test import Client, RequestFactory, SimpleTestCase, TestCase
+from django.test import (
+    Client,
+    RequestFactory,
+    SimpleTestCase,
+    TestCase,
+    override_settings,
+)
 from django.urls import reverse
+from django.utils import timezone
 
+from . import drive
 from .dates import date_bounds, format_partial_date, validate_partial_date
 from .forms import ItemForm
+from . import photos
 from .models import NO_PERSON_MESSAGE, DocumentType, Item, Language, Person, Photo
 
 
@@ -489,7 +505,7 @@ class ItemViewTests(ItemTestCase):
         self.assertRedirects(response, reverse("archive:item_detail", args=[item.pk]))
         self.assertContains(response, "Item created.")
         self.assertContains(response, "1911")
-        self.assertNotContains(response, "<form")
+        self.assertNotContains(response, "novalidate")
         self.assertContains(response, reverse("archive:item_edit", args=[item.pk]))
 
     def test_detail_shows_metadata_read_only(self):
@@ -505,7 +521,7 @@ class ItemViewTests(ItemTestCase):
         response = self.client.get(item.get_absolute_url())
         for text in ["Passport", "1950-03", "Riga", "Latvian", "Anna Smith", "Bob"]:
             self.assertContains(response, text)
-        self.assertContains(response, "Photo capture will be added")
+        self.assertContains(response, "Add photos")
         self.assertNotContains(response, "<select")
 
     def test_missing_item_is_404(self):
@@ -846,3 +862,607 @@ class PartialDateWorkflowTests(ItemTestCase):
         self.assertEqual(list(found.context["page"].object_list), [item])
         missed = self.client.get(reverse("archive:home"), {"date_to": "1955"})
         self.assertEqual(list(missed.context["page"].object_list), [])
+
+
+def http_error(status):
+    return drive.HttpError(mock.Mock(status=status), b"{}")
+
+
+class DriveClientTests(SimpleTestCase):
+    def setUp(self):
+        patcher = mock.patch.object(drive, "build")
+        self.build = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.files = self.build.return_value.files.return_value
+        self.client = drive.DriveClient("id", "secret", "token")
+
+    def test_credentials_and_service(self):
+        credentials = self.client.credentials
+        self.assertEqual(credentials.refresh_token, "token")
+        self.assertEqual(list(credentials.scopes), [drive.DRIVE_FILE_SCOPE])
+        self.build.assert_called_once_with(
+            "drive", "v3", credentials=credentials, cache_discovery=False
+        )
+
+    def test_generate_id(self):
+        self.files.generateIds.return_value.execute.return_value = {"ids": ["abc"]}
+        self.assertEqual(self.client.generate_id(), "abc")
+        self.files.generateIds.assert_called_once_with(
+            count=1, space="drive", type="files"
+        )
+
+    def test_get_file_returns_none_on_404(self):
+        self.files.get.return_value.execute.side_effect = http_error(404)
+        self.assertIsNone(self.client.get_file("x"))
+
+    def test_get_file_reraises_other_errors(self):
+        self.files.get.return_value.execute.side_effect = http_error(500)
+        with self.assertRaises(drive.HttpError):
+            self.client.get_file("x")
+
+    def test_create_folder(self):
+        self.files.create.return_value.execute.return_value = {"id": "f"}
+        self.assertEqual(self.client.create_folder("f", "Name", "root"), {"id": "f"})
+        body = self.files.create.call_args.kwargs["body"]
+        self.assertEqual(body["mimeType"], drive.FOLDER_MIME_TYPE)
+        self.assertEqual(body["parents"], ["root"])
+        self.assertEqual(body["id"], "f")
+
+    def test_create_folder_409_returns_existing(self):
+        self.files.create.return_value.execute.side_effect = http_error(409)
+        self.files.get.return_value.execute.return_value = {"id": "f"}
+        self.assertEqual(self.client.create_folder("f", "Name", "root"), {"id": "f"})
+
+    def upload(self, path):
+        return self.client.upload_file(
+            "f", "a.jpg", "parent", path, "image/jpeg", {"photo": "1"}
+        )
+
+    def test_upload_file_runs_chunks_until_done(self):
+        request = self.files.create.return_value
+        request.next_chunk.side_effect = [(mock.Mock(), None), (None, {"id": "f"})]
+        with tempfile.NamedTemporaryFile() as handle:
+            self.assertEqual(self.upload(handle.name), {"id": "f"})
+        self.assertEqual(request.next_chunk.call_count, 2)
+        kwargs = self.files.create.call_args.kwargs
+        self.assertEqual(kwargs["fields"], "id,md5Checksum,size")
+        self.assertEqual(kwargs["body"]["appProperties"], {"photo": "1"})
+        self.assertTrue(kwargs["media_body"].resumable())
+
+    def test_upload_file_409_returns_existing(self):
+        self.files.create.return_value.next_chunk.side_effect = http_error(409)
+        self.files.get.return_value.execute.return_value = {"id": "f", "size": "1"}
+        with tempfile.NamedTemporaryFile() as handle:
+            self.assertEqual(self.upload(handle.name)["size"], "1")
+
+
+class GetDriveClientTests(SimpleTestCase):
+    def test_not_configured(self):
+        with override_settings(
+            GOOGLE_DRIVE={
+                "client_id": "",
+                "client_secret": "",
+                "refresh_token": "",
+                "folder_id": "",
+            }
+        ):
+            with self.assertRaisesMessage(
+                drive.DriveNotConfigured, "Google Drive is not configured"
+            ):
+                drive.get_drive_client()
+
+    def test_configured(self):
+        config = {
+            "client_id": "i",
+            "client_secret": "s",
+            "refresh_token": "t",
+            "folder_id": "f",
+        }
+        with override_settings(GOOGLE_DRIVE=config), mock.patch.object(drive, "build"):
+            self.assertIsInstance(drive.get_drive_client(), drive.DriveClient)
+
+    def test_never_calls_destructive_endpoints(self):
+        source = Path(drive.__file__).read_text()
+        code = "\n".join(
+            line for line in source.splitlines() if not line.lstrip().startswith("#")
+        )
+        for forbidden in (".delete(", ".trash", "permissions(", ".emptyTrash"):
+            self.assertNotIn(forbidden, code)
+
+
+CLIENT_ONLY = {
+    "client_id": "i",
+    "client_secret": "s",
+    "refresh_token": "",
+    "folder_id": "",
+}
+
+
+@override_settings(GOOGLE_DRIVE=CLIENT_ONLY)
+class DriveAuthorizeCommandTests(SimpleTestCase):
+    def setUp(self):
+        flow_patch = mock.patch(
+            "archive.management.commands.drive_authorize.InstalledAppFlow"
+        )
+        self.flow = flow_patch.start().from_client_config.return_value
+        self.flow.credentials.refresh_token = "rtoken"
+        self.addCleanup(flow_patch.stop)
+        client_patch = mock.patch(
+            "archive.management.commands.drive_authorize.DriveClient"
+        )
+        self.client = client_patch.start().return_value
+        self.addCleanup(client_patch.stop)
+        self.client.generate_id.return_value = "newid"
+        self.client.create_folder.return_value = {
+            "id": "newid",
+            "name": "Heirloom archive",
+            "mimeType": drive.FOLDER_MIME_TYPE,
+        }
+
+    def run_command(self, *args):
+        out = StringIO()
+        call_command("drive_authorize", *args, stdout=out)
+        return out.getvalue()
+
+    def test_creates_folder_and_prints_exports(self):
+        output = self.run_command()
+        self.client.create_folder.assert_called_once_with(
+            "newid", "Heirloom archive", "root"
+        )
+        self.flow.run_local_server.assert_called_once_with(
+            port=0, access_type="offline", prompt="consent", open_browser=True
+        )
+        self.assertIn("export GOOGLE_DRIVE_REFRESH_TOKEN=rtoken", output)
+        self.assertIn("export GOOGLE_DRIVE_FOLDER_ID=newid", output)
+
+    def test_folder_name_and_no_browser(self):
+        self.run_command("--folder-name", "Heirloom dev", "--no-browser")
+        self.assertEqual(self.client.create_folder.call_args.args[1], "Heirloom dev")
+        self.assertFalse(self.flow.run_local_server.call_args.kwargs["open_browser"])
+
+    def test_existing_folder_id_is_verified_not_created(self):
+        self.client.get_file.return_value = {
+            "id": "old",
+            "mimeType": drive.FOLDER_MIME_TYPE,
+        }
+        output = self.run_command("--folder-id", "old")
+        self.client.create_folder.assert_not_called()
+        self.assertIn("export GOOGLE_DRIVE_FOLDER_ID=old", output)
+
+    def test_unreachable_folder_fails(self):
+        self.client.get_file.return_value = None
+        with self.assertRaisesMessage(CommandError, "not reachable"):
+            self.run_command("--folder-id", "old")
+
+    def test_missing_refresh_token_fails(self):
+        self.flow.credentials.refresh_token = None
+        with self.assertRaisesMessage(CommandError, "refresh token"):
+            self.run_command()
+
+    @override_settings(
+        GOOGLE_DRIVE={
+            "client_id": "",
+            "client_secret": "",
+            "refresh_token": "",
+            "folder_id": "",
+        }
+    )
+    def test_requires_client_settings(self):
+        with self.assertRaisesMessage(CommandError, "GOOGLE_OAUTH_CLIENT_ID"):
+            self.run_command()
+
+
+class FakeDriveClient:
+    """In-memory stand-in for DriveClient."""
+
+    def __init__(self):
+        self.files = {}
+        self.counter = 0
+        self.uploads = []
+        self.fail_upload = None
+        self.lose_response = False
+        self.corrupt = False
+
+    def generate_id(self):
+        self.counter += 1
+        return f"id{self.counter}"
+
+    def get_file(self, file_id):
+        return self.files.get(file_id)
+
+    def create_folder(self, file_id, name, parent_id):
+        self.files[file_id] = {
+            "id": file_id,
+            "name": name,
+            "mimeType": drive.FOLDER_MIME_TYPE,
+            "parents": [parent_id],
+            "trashed": False,
+        }
+        return self.files[file_id]
+
+    def upload_file(self, file_id, name, parent_id, path, mimetype, app_properties):
+        if self.fail_upload:
+            raise self.fail_upload
+        data = Path(path).read_bytes()
+        md5 = hashlib.md5(data).hexdigest()
+        self.files[file_id] = {
+            "id": file_id,
+            "name": name,
+            "parents": [parent_id],
+            "md5Checksum": "0" * 32 if self.corrupt else md5,
+            "size": str(len(data)),
+            "trashed": False,
+            "appProperties": app_properties,
+        }
+        self.uploads.append(file_id)
+        if self.lose_response:
+            raise OSError("connection lost")
+        return self.files[file_id]
+
+    def open_media(self, file_id):
+        return mock.Mock(
+            iter_content=lambda chunk_size: iter([b"drive-", b"bytes"]),
+            close=mock.Mock(),
+        )
+
+
+DRIVE_SETTINGS = {
+    "client_id": "i",
+    "client_secret": "s",
+    "refresh_token": "t",
+    "folder_id": "root",
+}
+
+
+class PhotoTestCase(ItemTestCase):
+    def setUp(self):
+        super().setUp()
+        staging = tempfile.TemporaryDirectory()
+        self.addCleanup(staging.cleanup)
+        self.staging = Path(staging.name)
+        for patcher in (
+            override_settings(
+                HEIRLOOM_STAGING_DIR=self.staging, GOOGLE_DRIVE=DRIVE_SETTINGS
+            ),
+        ):
+            patcher.enable()
+            self.addCleanup(patcher.disable)
+        self.client = FakeDriveClient()
+        self.item = self.make_item()
+
+    def image(
+        self, data=b"\xff\xd8jpeg-data", name="scan.JPG", content_type="image/jpeg"
+    ):
+        return SimpleUploadedFile(name, data, content_type=content_type)
+
+    def stage(self, item=None, **kwargs):
+        return photos.stage_photo(item or self.item, self.image(**kwargs))
+
+    def staged_names(self):
+        return sorted(p.name for p in self.staging.iterdir())
+
+
+class StagePhotoTests(PhotoTestCase):
+    def test_stages_file_with_checksum(self):
+        data = b"hello image"
+        photo = self.stage(data=data)
+        self.assertEqual(photo.status, Photo.Status.PENDING)
+        self.assertEqual(photo.md5, hashlib.md5(data).hexdigest())
+        self.assertEqual(photo.size, len(data))
+        self.assertEqual(photo.staged_file.name, f"{photo.upload_id}.jpg")
+        self.assertEqual(Path(photo.staged_file.path).read_bytes(), data)
+        self.assertEqual(self.staged_names(), [photo.staged_file.name])
+
+    def test_order_increments_per_item(self):
+        other = self.make_item(title="Other")
+        orders = [self.stage().order, self.stage().order, self.stage(other).order]
+        self.assertEqual(orders, [0, 1, 0])
+
+    def test_rejects_non_image(self):
+        with self.assertRaises(photos.PhotoStagingError):
+            self.stage(name="a.pdf", content_type="application/pdf")
+        self.assertEqual(Photo.objects.count(), 0)
+        self.assertEqual(self.staged_names(), [])
+
+    def test_rejects_empty_file(self):
+        with self.assertRaises(photos.PhotoStagingError):
+            self.stage(data=b"")
+        self.assertEqual(self.staged_names(), [])
+
+    def test_database_failure_removes_staged_file(self):
+        with mock.patch.object(Photo, "save", side_effect=RuntimeError("db")):
+            with self.assertRaises(RuntimeError):
+                self.stage()
+        self.assertEqual(self.staged_names(), [])
+
+
+class UploadPhotoTests(PhotoTestCase):
+    def upload(self, photo):
+        return photos.upload_photo(photo, self.client)
+
+    def test_success_deletes_staged_file_and_creates_folder_once(self):
+        first, second = self.stage(), self.stage(data=b"second")
+        first, second = self.upload(first), self.upload(second)
+        for photo in (first, second):
+            self.assertEqual(photo.status, Photo.Status.UPLOADED)
+            self.assertFalse(photo.staged_file)
+            self.assertIsNotNone(photo.uploaded_at)
+            self.assertEqual(photo.upload_attempts, 1)
+        self.assertEqual(self.staged_names(), [])
+        self.item.refresh_from_db()
+        folders = [
+            f
+            for f in self.client.files.values()
+            if f.get("mimeType") == drive.FOLDER_MIME_TYPE
+        ]
+        self.assertEqual(len(folders), 1)
+        self.assertEqual(folders[0]["id"], self.item.drive_folder_id)
+        self.assertEqual(folders[0]["parents"], ["root"])
+        self.assertEqual(folders[0]["name"], f"{self.item.pk:05d} Letter")
+        uploaded = self.client.files[first.drive_file_id]
+        self.assertEqual(uploaded["parents"], [self.item.drive_folder_id])
+        self.assertEqual(uploaded["name"], f"{self.item.pk:05d}-00 Letter.jpg")
+        self.assertEqual(
+            self.client.files[second.drive_file_id]["name"],
+            f"{self.item.pk:05d}-01 Letter.jpg",
+        )
+        self.assertEqual(
+            uploaded["appProperties"],
+            {
+                "heirloom_item_id": str(self.item.pk),
+                "heirloom_upload_id": str(first.upload_id),
+            },
+        )
+        self.assertEqual(
+            first.drive_url,
+            f"https://drive.google.com/file/d/{first.drive_file_id}/view",
+        )
+
+    def test_names_are_sanitised_and_truncated(self):
+        item = self.make_item(title="A/B\x07" + "x" * 190)
+        photo = self.upload(self.stage(item))
+        name = self.client.files[photo.drive_file_id]["name"]
+        self.assertLessEqual(len(name), 150)
+        self.assertNotIn("/", name)
+        self.assertNotIn("\x07", name)
+        self.assertTrue(name.endswith(".jpg"))
+
+    def test_api_failure_keeps_file_and_retry_succeeds(self):
+        photo = self.stage()
+        self.client.fail_upload = drive.HttpError(mock.Mock(status=500), b"{}")
+        with self.assertLogs("archive.photos", level="ERROR"):
+            photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("HTTP 500", photo.upload_error)
+        self.assertTrue(Path(photo.staged_file.path).exists())
+        self.client.fail_upload = None
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.UPLOADED)
+        self.assertEqual(photo.upload_error, "")
+        self.assertEqual(photo.upload_attempts, 2)
+        self.assertEqual(len(self.client.uploads), 1)
+
+    def test_refresh_error_tells_user_to_reauthorize(self):
+        photo = self.stage()
+        self.client.fail_upload = drive.RefreshError("bad")
+        with self.assertLogs("archive.photos", level="ERROR"):
+            photo = self.upload(photo)
+        self.assertIn("drive_authorize", photo.upload_error)
+
+    def test_lost_response_retry_verifies_without_reuploading(self):
+        photo = self.stage()
+        self.client.lose_response = True
+        with self.assertLogs("archive.photos", level="ERROR"):
+            photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("Could not reach", photo.upload_error)
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.UPLOADED)
+        self.assertEqual(len(self.client.uploads), 1)
+
+    def test_checksum_mismatch_fails_and_keeps_file(self):
+        photo = self.stage()
+        self.client.corrupt = True
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("does not match", photo.upload_error)
+        self.assertEqual(photo.drive_file_id, "")
+        self.assertTrue(Path(photo.staged_file.path).exists())
+        self.client.corrupt = False
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.UPLOADED)
+        self.assertEqual(len(self.client.uploads), 2)
+
+    def test_trashed_file_fails_with_restore_message(self):
+        photo = self.upload(self.stage())
+        Photo.objects.filter(pk=photo.pk).update(
+            status=Photo.Status.FAILED, staged_file=""
+        )
+        self.client.files[photo.drive_file_id]["trashed"] = True
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("trash", photo.upload_error)
+
+    def test_missing_staged_file_fails(self):
+        photo = self.stage()
+        Path(photo.staged_file.path).unlink()
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("missing", photo.upload_error)
+        self.assertEqual(self.client.uploads, [])
+
+    def test_second_call_while_uploading_does_nothing(self):
+        photo = self.stage()
+        Photo.objects.filter(pk=photo.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=timezone.now()
+        )
+        photo = self.upload(photo)
+        self.assertEqual(photo.status, Photo.Status.UPLOADING)
+        self.assertEqual(photo.upload_attempts, 0)
+        self.assertEqual(self.client.files, {})
+
+    def test_stale_uploading_is_recovered(self):
+        photo = self.stage()
+        old = timezone.now() - datetime.timedelta(
+            minutes=photos.STALE_UPLOAD_MINUTES + 1
+        )
+        Photo.objects.filter(pk=photo.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=old
+        )
+        self.assertEqual(self.upload(photo).status, Photo.Status.UPLOADED)
+
+    def test_uploaded_photo_is_not_uploaded_again(self):
+        photo = self.upload(self.stage())
+        self.assertEqual(self.upload(photo).upload_attempts, 1)
+        self.assertEqual(len(self.client.uploads), 1)
+
+    def test_not_configured_fails_cleanly(self):
+        photo = self.stage()
+        empty = dict.fromkeys(DRIVE_SETTINGS, "")
+        with override_settings(GOOGLE_DRIVE=empty):
+            with self.assertLogs("archive.photos", level="ERROR"):
+                photo = photos.upload_photo(photo)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertIn("Google Drive is not configured", photo.upload_error)
+        self.assertTrue(Path(photo.staged_file.path).exists())
+
+    def test_uploaded_requires_drive_file_id(self):
+        from django.db import IntegrityError
+
+        photo = self.stage()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Photo.objects.filter(pk=photo.pk).update(status=Photo.Status.UPLOADED)
+
+
+class PhotoViewTests(PhotoTestCase):
+    def test_stage_view_stages_in_order_and_redirects(self):
+        response = self.client_http.post(
+            reverse("archive:photo_stage", args=[self.item.pk]),
+            {
+                "photos": [
+                    self.image(b"one", "a.jpg"),
+                    self.image(b"two", "b.png", "image/png"),
+                    self.image(b"x", "c.pdf", "application/pdf"),
+                ]
+            },
+        )
+        self.assertRedirects(response, self.item.get_absolute_url())
+        stored = list(self.item.photos.all())
+        self.assertEqual([p.original_filename for p in stored], ["a.jpg", "b.png"])
+        self.assertTrue(all(p.status == "pending" for p in stored))
+
+    def test_stage_view_without_files(self):
+        response = self.client_http.post(
+            reverse("archive:photo_stage", args=[self.item.pk]), follow=True
+        )
+        self.assertContains(response, "Choose at least one photo")
+
+    def test_item_page_lists_photos(self):
+        photo = self.stage()
+        response = self.client_http.get(self.item.get_absolute_url())
+        self.assertContains(response, reverse("archive:photo_file", args=[photo.pk]))
+        self.assertContains(response, reverse("archive:photo_upload", args=[photo.pk]))
+        self.assertContains(response, 'accept="image/*"')
+
+    def test_upload_endpoint_returns_json(self):
+        photo = self.stage()
+        with mock.patch.object(photos, "get_drive_client", return_value=self.client):
+            response = self.client_http.post(
+                reverse("archive:photo_upload", args=[photo.pk])
+            )
+        data = response.json()
+        photo.refresh_from_db()
+        self.assertEqual(
+            data,
+            {
+                "id": photo.pk,
+                "status": "uploaded",
+                "upload_error": "",
+                "drive_url": photo.drive_url,
+            },
+        )
+
+    def test_upload_endpoint_reports_failure(self):
+        photo = self.stage()
+        empty = dict.fromkeys(DRIVE_SETTINGS, "")
+        with (
+            override_settings(GOOGLE_DRIVE=empty),
+            self.assertLogs("archive.photos", level="ERROR"),
+        ):
+            data = self.client_http.post(
+                reverse("archive:photo_upload", args=[photo.pk])
+            ).json()
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("not configured", data["upload_error"])
+
+    def test_upload_endpoint_requires_post(self):
+        photo = self.stage()
+        response = self.client_http.get(
+            reverse("archive:photo_upload", args=[photo.pk])
+        )
+        self.assertEqual(response.status_code, 405)
+
+    def test_file_served_from_staging(self):
+        photo = self.stage(data=b"staged-bytes")
+        response = self.client_http.get(reverse("archive:photo_file", args=[photo.pk]))
+        self.assertEqual(b"".join(response.streaming_content), b"staged-bytes")
+        self.assertEqual(response["Content-Type"], "image/jpeg")
+
+    def test_file_streamed_from_drive_once_uploaded(self):
+        photo = photos.upload_photo(self.stage(), self.client)
+        with mock.patch("archive.views.get_drive_client", return_value=self.client):
+            response = self.client_http.get(
+                reverse("archive:photo_file", args=[photo.pk])
+            )
+            self.assertEqual(b"".join(response.streaming_content), b"drive-bytes")
+        self.assertEqual(response["Cache-Control"], "private, max-age=86400")
+
+    def test_file_404_when_unavailable(self):
+        photo = self.stage()
+        Path(photo.staged_file.path).unlink()
+        response = self.client_http.get(reverse("archive:photo_file", args=[photo.pk]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_file_404_when_drive_not_configured(self):
+        photo = photos.upload_photo(self.stage(), self.client)
+        empty = dict.fromkeys(DRIVE_SETTINGS, "")
+        with override_settings(GOOGLE_DRIVE=empty):
+            response = self.client_http.get(
+                reverse("archive:photo_file", args=[photo.pk])
+            )
+        self.assertEqual(response.status_code, 404)
+
+    @property
+    def client_http(self):
+        return Client()
+
+
+class UploadPendingCommandTests(PhotoTestCase):
+    def test_uploads_pending_failed_and_stale(self):
+        pending, failed, stale, done = (self.stage(data=bytes([i])) for i in range(4))
+        Photo.objects.filter(pk=failed.pk).update(status=Photo.Status.FAILED)
+        old = timezone.now() - datetime.timedelta(
+            minutes=photos.STALE_UPLOAD_MINUTES + 1
+        )
+        Photo.objects.filter(pk=stale.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=old
+        )
+        photos.upload_photo(done, self.client)
+        out = StringIO()
+        with mock.patch.object(photos, "get_drive_client", return_value=self.client):
+            call_command("upload_pending", stdout=out)
+        self.assertIn("3 uploaded, 0 failed, 0 skipped.", out.getvalue())
+        self.assertFalse(photos.pending_photos().exists())
+        self.assertEqual(self.staged_names(), [])
+
+    def test_reports_failures(self):
+        self.stage()
+        empty = dict.fromkeys(DRIVE_SETTINGS, "")
+        out, err = StringIO(), StringIO()
+        with (
+            override_settings(GOOGLE_DRIVE=empty),
+            self.assertLogs("archive.photos", level="ERROR"),
+        ):
+            call_command("upload_pending", stdout=out, stderr=err)
+        self.assertIn("0 uploaded, 1 failed", out.getvalue())
+        self.assertIn("not configured", err.getvalue())

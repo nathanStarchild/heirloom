@@ -1,4 +1,9 @@
+import uuid
+from pathlib import Path
+
+from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.files.storage import FileSystemStorage
 from django.db import models, transaction
 from django.db.models import Q
 from django.db.models.signals import m2m_changed
@@ -224,6 +229,9 @@ class Item(models.Model):
         related_name="items",
     )
     notes = models.TextField(blank=True)
+    # Set when the first photo uploads, with a conditional update that skips
+    # save() (see archive.photos); never user-editable.
+    drive_folder_id = models.CharField(max_length=100, blank=True, editable=False)
 
     objects = ItemQuerySet.as_manager()
 
@@ -365,15 +373,69 @@ def protect_last_person(sender, instance, action, reverse, pk_set, **kwargs):
             raise ValidationError(NO_PERSON_MESSAGE)
 
 
+class StagingStorage(FileSystemStorage):
+    """Local storage for photos awaiting upload, rooted at the staging directory.
+
+    The location is read from settings on each use so tests can override it.
+    """
+
+    @property
+    def base_location(self):
+        return settings.HEIRLOOM_STAGING_DIR
+
+    @property
+    def location(self):
+        return str(Path(settings.HEIRLOOM_STAGING_DIR).resolve())
+
+
+def staging_storage():
+    return StagingStorage()
+
+
 class Photo(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        UPLOADING = "uploading", "Uploading"
+        UPLOADED = "uploaded", "Uploaded"
+        FAILED = "failed", "Failed"
+
     title = models.CharField(max_length=200, blank=True)
     item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="photos")
     order = models.PositiveIntegerField(default=0)
+
+    upload_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    staged_file = models.FileField(
+        storage=staging_storage, max_length=100, blank=True, editable=False
+    )
+    original_filename = models.CharField(max_length=255, blank=True)
+    content_type = models.CharField(max_length=100, blank=True)
+    size = models.PositiveBigIntegerField(default=0)
+    md5 = models.CharField(max_length=32, blank=True)
+    drive_file_id = models.CharField(max_length=100, blank=True)
+    upload_attempts = models.PositiveIntegerField(default=0)
+    upload_started_at = models.DateTimeField(null=True, blank=True)
+    uploaded_at = models.DateTimeField(null=True, blank=True)
+    upload_error = models.TextField(blank=True)
 
     class Meta:
         # id breaks ties so ordering within an item is always deterministic.
         ordering = ["order", "id"]
         indexes = [models.Index(fields=["item", "order"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(status="uploaded") | ~Q(drive_file_id=""),
+                name="uploaded_photo_has_drive_file_id",
+            )
+        ]
 
     def __str__(self):
         return self.title or f"Photo {self.order} of {self.item}"
+
+    @property
+    def drive_url(self):
+        if self.status == self.Status.UPLOADED and self.drive_file_id:
+            return f"https://drive.google.com/file/d/{self.drive_file_id}/view"
+        return ""
