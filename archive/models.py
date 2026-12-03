@@ -1,3 +1,299 @@
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.db.models.signals import m2m_changed
+from django.dispatch import receiver
 
-# Create your models here.
+from .dates import date_bounds, format_partial_date, validate_partial_date
+
+DATE_PREFIXES = ("date", "associated_date")
+DATE_PARTS = ("year", "month", "day", "earliest", "latest")
+DATE_FIELD_NAMES = frozenset(
+    f"{prefix}_{part}" for prefix in DATE_PREFIXES for part in DATE_PARTS
+)
+
+NO_PERSON_MESSAGE = (
+    "An item needs a primary person, at least one associated person, or both."
+)
+
+
+class Person(models.Model):
+    first_name = models.CharField(max_length=100)
+    last_name = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        ordering = ["last_name", "first_name", "id"]
+
+    def __str__(self):
+        return f"{self.first_name} {self.last_name}".strip()
+
+
+class Alias(models.Model):
+    person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="aliases")
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        ordering = ["name", "id"]
+        verbose_name_plural = "aliases"
+
+    def __str__(self):
+        return self.name
+
+
+class DocumentType(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Language(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class ItemQuerySet(models.QuerySet):
+    """Refuses bulk paths that would bypass Item's date and people rules.
+
+    Item.save() keeps date bounds current, and bulk operations skip save(), so
+    they are blocked for the affected fields instead of silently leaving stale
+    data. bulk_create() computes bounds for each object. Bulk creation cannot
+    check the many-to-many people selection; use Item.save_with_people().
+    """
+
+    def update(self, **kwargs):
+        blocked = DATE_FIELD_NAMES.intersection(kwargs)
+        if blocked:
+            raise ValueError(
+                f"QuerySet.update() cannot change date fields ({sorted(blocked)}); "
+                "save each Item so date bounds are recomputed."
+            )
+        if kwargs.get("person", 0) is None or kwargs.get("person_id", 0) is None:
+            raise ValueError(
+                "QuerySet.update() cannot clear person; it may remove an item's "
+                "last person."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        objs = list(objs)
+        blocked = DATE_FIELD_NAMES.intersection(fields)
+        if blocked:
+            raise ValueError(
+                f"bulk_update() cannot change date fields ({sorted(blocked)}); "
+                "save each Item so date bounds are recomputed."
+            )
+        if {"person", "person_id"}.intersection(fields) and any(
+            obj.person_id is None for obj in objs
+        ):
+            raise ValueError(
+                "bulk_update() cannot clear person; it may remove an item's last "
+                "person."
+            )
+        return super().bulk_update(objs, fields, *args, **kwargs)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        objs = list(objs)
+        for obj in objs:
+            obj.refresh_date_bounds()
+        return super().bulk_create(objs, *args, **kwargs)
+
+
+class Item(models.Model):
+    title = models.CharField(max_length=200)
+    person = models.ForeignKey(
+        Person,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="items",
+    )
+    associated_people = models.ManyToManyField(
+        Person,
+        through="ItemAssociatedPerson",
+        blank=True,
+        related_name="associated_items",
+    )
+
+    date_year = models.IntegerField(null=True, blank=True)
+    date_month = models.IntegerField(null=True, blank=True)
+    date_day = models.IntegerField(null=True, blank=True)
+    date_earliest = models.DateField(null=True, blank=True, editable=False)
+    date_latest = models.DateField(null=True, blank=True, editable=False)
+
+    associated_date_year = models.IntegerField(null=True, blank=True)
+    associated_date_month = models.IntegerField(null=True, blank=True)
+    associated_date_day = models.IntegerField(null=True, blank=True)
+    associated_date_earliest = models.DateField(null=True, blank=True, editable=False)
+    associated_date_latest = models.DateField(null=True, blank=True, editable=False)
+
+    description = models.TextField(blank=True)
+    location = models.CharField(max_length=200, blank=True)
+    languages = models.ManyToManyField(Language, blank=True, related_name="items")
+    transcription = models.TextField(blank=True)
+    translation = models.TextField(blank=True)
+    document_type = models.ForeignKey(
+        DocumentType,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="items",
+    )
+    notes = models.TextField(blank=True)
+
+    objects = ItemQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["title", "id"]
+
+    def __str__(self):
+        return self.title
+
+    @property
+    def display_date(self):
+        return format_partial_date(self.date_year, self.date_month, self.date_day)
+
+    @property
+    def display_associated_date(self):
+        return format_partial_date(
+            self.associated_date_year,
+            self.associated_date_month,
+            self.associated_date_day,
+        )
+
+    def _date_parts(self, prefix):
+        return tuple(
+            getattr(self, f"{prefix}_{part}") for part in ("year", "month", "day")
+        )
+
+    def refresh_date_bounds(self):
+        """Recompute derived bounds from components; raises ValidationError."""
+        for prefix in DATE_PREFIXES:
+            earliest, latest = date_bounds(*self._date_parts(prefix))
+            setattr(self, f"{prefix}_earliest", earliest)
+            setattr(self, f"{prefix}_latest", latest)
+
+    @staticmethod
+    def validate_people(person, associated_people):
+        if person is None and not list(associated_people):
+            raise ValidationError(NO_PERSON_MESSAGE)
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        for prefix in DATE_PREFIXES:
+            try:
+                validate_partial_date(*self._date_parts(prefix))
+            except ValidationError as error:
+                errors[f"{prefix}_year"] = error
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.refresh_date_bounds()
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            # A partial update must write components and bounds together.
+            fields = set(update_fields)
+            for prefix in DATE_PREFIXES:
+                if any(f"{prefix}_{part}" in fields for part in DATE_PARTS):
+                    fields.update(f"{prefix}_{part}" for part in DATE_PARTS)
+            kwargs["update_fields"] = fields
+        if (
+            not self._state.adding
+            and self.person_id is None
+            and not self.associated_people.exists()
+        ):
+            raise ValidationError(NO_PERSON_MESSAGE)
+        super().save(*args, **kwargs)
+
+    def save_with_people(self, associated_people=()):
+        """Validate and save the item and its associated people together.
+
+        This is the supported way to create an Item or change its people. The
+        whole operation is rolled back if validation or saving fails.
+        """
+        people = list(associated_people)
+        self.validate_people(self.person, people)
+        self.full_clean()
+        with transaction.atomic():
+            if self._state.adding:
+                self.save()
+                self.associated_people.add(*people)
+            else:
+                # Add before saving and removing so an item is never person-less.
+                self.associated_people.add(*people)
+                self.save()
+                stale = self.associated_people.exclude(pk__in=[p.pk for p in people])
+                self.associated_people.remove(*stale)
+
+    def replace_associated_people(self, people):
+        """Replace associated people, keeping the item valid.
+
+        Use instead of associated_people.set(), which removes before adding and
+        would be rejected for an item with no primary person.
+        """
+        people = list(people)
+        self.validate_people(self.person, people)
+        with transaction.atomic():
+            self.associated_people.add(*people)
+            stale = self.associated_people.exclude(pk__in=[p.pk for p in people])
+            self.associated_people.remove(*stale)
+
+
+class ItemAssociatedPerson(models.Model):
+    """Through table; PROTECT stops deleting a person from silently unlinking items."""
+
+    item = models.ForeignKey(Item, on_delete=models.CASCADE)
+    person = models.ForeignKey(Person, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["item", "person"], name="unique_item_associated_person"
+            )
+        ]
+
+
+@receiver(m2m_changed, sender=ItemAssociatedPerson)
+def protect_last_person(sender, instance, action, reverse, pk_set, **kwargs):
+    """Reject removals that would leave an item with no person at all."""
+    if action not in ("pre_remove", "pre_clear"):
+        return
+    if reverse:
+        # instance is a Person; pk_set holds item ids (None means all of them).
+        items = Item.objects.filter(associated_people=instance, person__isnull=True)
+        if pk_set is not None:
+            items = items.filter(pk__in=pk_set)
+        for item in items:
+            if not item.associated_people.exclude(pk=instance.pk).exists():
+                raise ValidationError(NO_PERSON_MESSAGE)
+    elif instance.person_id is None:
+        remaining = instance.associated_people.all()
+        if pk_set is not None:
+            remaining = remaining.exclude(pk__in=pk_set)
+        else:
+            remaining = remaining.none()
+        if not remaining.exists():
+            raise ValidationError(NO_PERSON_MESSAGE)
+
+
+class Photo(models.Model):
+    title = models.CharField(max_length=200, blank=True)
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="photos")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        # id breaks ties so ordering within an item is always deterministic.
+        ordering = ["order", "id"]
+        indexes = [models.Index(fields=["item", "order"])]
+
+    def __str__(self):
+        return self.title or f"Photo {self.order} of {self.item}"
