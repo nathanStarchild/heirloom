@@ -119,8 +119,8 @@ Build the pages described in Phase 0 under **Interface** with ordinary Django fo
 
 ### 5. Verification
 
-- [ ] Add Django tests for model and form validation, person/alias and Item workflows, at-least-one-person enforcement on create and edit, photo ordering, search, and date-range overlap. Cover unknown, year-only, month-level, exact, leap-day, and invalid dates, plus updates to derived bounds.
-- [ ] Run migrations on a fresh SQLite database, Django's system checks and targeted tests, and the Black pre-commit hook. Document the commands and any local setup required.
+- [x] Add Django tests for model and form validation, person/alias and Item workflows, at-least-one-person enforcement on create and edit, photo ordering, search, and date-range overlap. Cover unknown, year-only, month-level, exact, leap-day, and invalid dates, plus updates to derived bounds.
+- [x] Run migrations on a fresh SQLite database, Django's system checks and targeted tests, and the Black pre-commit hook. Document the commands and any local setup required.
 
 **Exit:** The project runs locally without Django admin; valid Items and People can be created, found, edited, and persisted, including aliases, partial dates, and the required people relationship.
 

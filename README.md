@@ -30,6 +30,21 @@ The project uses SQLite (`db.sqlite3`), which is created locally and ignored by
 Git. Local media and staging files are stored under `media/` and `staging/`;
 these are also ignored.
 
+## Verification
+
+With `DJANGO_SECRET_KEY` set (any value works for tests), run:
+
+```bash
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py test archive
+pre-commit run --all-files
+```
+
+To confirm migrations apply cleanly, run `python manage.py migrate` against a
+fresh checkout with no `db.sqlite3` (the test runner also builds a fresh
+database on every run).
+
 ## Data model notes
 
 - Items have a primary `person` and/or `associated_people`; at least one is

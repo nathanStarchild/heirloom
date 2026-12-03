@@ -772,3 +772,77 @@ class PersonPageTests(ItemTestCase):
         self.assertEqual(
             [i.title for i in response.context["associated_items"]], ["Theirs"]
         )
+
+
+class PartialDateWorkflowTests(ItemTestCase):
+    def post_item(self, **dates):
+        data = {"title": "Dated", "person": self.anna.pk, **dates}
+        return self.client.post(reverse("archive:item_create"), data)
+
+    def test_partial_dates_round_trip_through_the_form(self):
+        cases = [
+            ({}, "", None, None),
+            ({"date_year": 1950}, "1950", "1950-01-01", "1950-12-31"),
+            (
+                {"date_year": 1950, "date_month": 2},
+                "1950-02",
+                "1950-02-01",
+                "1950-02-28",
+            ),
+            (
+                {"date_year": 2000, "date_month": 2, "date_day": 29},
+                "2000-02-29",
+                "2000-02-29",
+                "2000-02-29",
+            ),
+        ]
+        for dates, display, earliest, latest in cases:
+            with self.subTest(display=display):
+                item = Item.objects.get(pk=self.post_item(**dates).url.split("/")[-2])
+                self.assertEqual(item.display_date, display)
+                self.assertEqual(
+                    (item.date_earliest, item.date_latest),
+                    tuple(
+                        datetime.date.fromisoformat(d) if d else None
+                        for d in (earliest, latest)
+                    ),
+                )
+
+    def test_invalid_dates_are_rejected_and_nothing_is_saved(self):
+        for dates in [
+            {"date_year": 2023, "date_month": 2, "date_day": 29},
+            {"date_year": 1900, "date_month": 2, "date_day": 29},
+            {"date_year": 2000, "date_month": 13},
+            {"date_month": 5},
+            {"date_year": 1950, "date_day": 3},
+            {
+                "associated_date_year": 1950,
+                "associated_date_month": 4,
+                "associated_date_day": 31,
+            },
+        ]:
+            with self.subTest(dates=dates):
+                response = self.post_item(**dates)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.context["form"].errors)
+                self.assertFalse(Item.objects.exists())
+
+    def test_editing_a_date_updates_bounds_and_search(self):
+        item = self.make_item(title="Dated", date_year=1950)
+        url = reverse("archive:item_edit", args=[item.pk])
+        self.client.post(
+            url,
+            {
+                "title": "Dated",
+                "person": self.anna.pk,
+                "date_year": 1960,
+                "date_month": 6,
+            },
+        )
+        item.refresh_from_db()
+        self.assertEqual(item.date_earliest, datetime.date(1960, 6, 1))
+        self.assertEqual(item.date_latest, datetime.date(1960, 6, 30))
+        found = self.client.get(reverse("archive:home"), {"date_from": "1960-06-15"})
+        self.assertEqual(list(found.context["page"].object_list), [item])
+        missed = self.client.get(reverse("archive:home"), {"date_to": "1955"})
+        self.assertEqual(list(missed.context["page"].object_list), [])
