@@ -50,6 +50,12 @@ for the toast pop-up and `fetchJSON(url, options)` for requests that send
 Django's CSRF token. Django form fields render through
 `templates/includes/form_field.html` with Bootstrap classes.
 
+Type-to-search pickers use `archive/static/archive/js/picker.js` with the
+`PickerSelect` widgets in `archive/forms.py`. Their JSON endpoints live under
+`/api/` (`people/`, `languages/` and `document-types/`, each with a `new/`
+POST endpoint). Creating a person returns `409` with possible matches by name
+or alias unless `confirm` is set.
+
 Pinned frontend libraries are vendored under `archive/static/archive/vendor/`
 so the app works offline; no CDN or npm install is needed at runtime:
 

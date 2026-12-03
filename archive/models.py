@@ -1,7 +1,9 @@
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models import Q
 from django.db.models.signals import m2m_changed
 from django.dispatch import receiver
+from django.urls import reverse
 
 from .dates import date_bounds, format_partial_date, validate_partial_date
 
@@ -16,9 +18,41 @@ NO_PERSON_MESSAGE = (
 )
 
 
+class PersonQuerySet(models.QuerySet):
+    def search(self, query):
+        """People whose names or aliases contain every word of the query."""
+        people = self
+        for term in query.split():
+            people = people.filter(
+                Q(first_name__icontains=term)
+                | Q(last_name__icontains=term)
+                | Q(aliases__name__icontains=term)
+            )
+        return people.distinct()
+
+    def possible_matches(self, first_name, last_name=""):
+        """People who may already be the person described by these names.
+
+        Matches the same first name with the same or an unknown last name, or
+        an alias equal to the full name (or to the first name when no last
+        name is given).
+        """
+        first_name, last_name = first_name.strip(), last_name.strip()
+        full_name = f"{first_name} {last_name}".strip()
+        same_name = Q(first_name__iexact=first_name)
+        if last_name:
+            same_name &= Q(last_name__iexact=last_name) | Q(last_name="")
+        alias = Q(aliases__name__iexact=full_name)
+        if not last_name:
+            alias |= Q(aliases__name__iexact=first_name)
+        return self.filter(same_name | alias).distinct()
+
+
 class Person(models.Model):
     first_name = models.CharField(max_length=100)
     last_name = models.CharField(max_length=100, blank=True)
+
+    objects = PersonQuerySet.as_manager()
 
     class Meta:
         ordering = ["last_name", "first_name", "id"]
@@ -155,6 +189,9 @@ class Item(models.Model):
 
     def __str__(self):
         return self.title
+
+    def get_absolute_url(self):
+        return reverse("archive:item_detail", args=[self.pk])
 
     @property
     def display_date(self):

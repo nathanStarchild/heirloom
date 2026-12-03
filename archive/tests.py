@@ -12,11 +12,12 @@ from django.db import transaction
 from django.db.models import ProtectedError
 from django.template.loader import render_to_string
 from django.templatetags.static import static
-from django.test import RequestFactory, SimpleTestCase, TestCase
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase
 from django.urls import reverse
 
 from .dates import date_bounds, format_partial_date, validate_partial_date
-from .models import DocumentType, Item, Language, Person, Photo
+from .forms import ItemForm
+from .models import NO_PERSON_MESSAGE, DocumentType, Item, Language, Person, Photo
 
 
 class DateBoundsTests(SimpleTestCase):
@@ -331,3 +332,286 @@ class FormFieldTemplateTests(SimpleTestCase):
         self.assertIn("form-control is-invalid", html)
         self.assertIn('aria-invalid="true"', html)
         self.assertIn('<div class="invalid-feedback d-block">', html)
+
+
+class PersonQuerySetTests(TestCase):
+    def setUp(self):
+        self.anna = Person.objects.create(first_name="Anna", last_name="Smith")
+        self.anna.aliases.create(name="Nana")
+        self.anna.aliases.create(name="Nan Smith")
+        self.bob = Person.objects.create(first_name="Bob", last_name="Jones")
+        self.mary = Person.objects.create(first_name="Mary")
+
+    def test_search_matches_names_and_aliases(self):
+        self.assertEqual(list(Person.objects.search("smi")), [self.anna])
+        self.assertEqual(list(Person.objects.search("nana")), [self.anna])
+        self.assertEqual(list(Person.objects.search("bob jones")), [self.bob])
+        self.assertEqual(list(Person.objects.search("bob smith")), [])
+
+    def test_search_without_query_returns_everyone_once(self):
+        self.assertEqual(Person.objects.search(" ").count(), 3)
+        self.assertEqual(list(Person.objects.search("n")).count(self.anna), 1)
+
+    def test_possible_matches(self):
+        matches = Person.objects.possible_matches
+        self.assertEqual(list(matches("anna", "SMITH")), [self.anna])
+        self.assertEqual(list(matches("Anna", "")), [self.anna])
+        self.assertEqual(list(matches("Anna", "Brown")), [])
+        self.assertEqual(list(matches("Mary", "Brown")), [self.mary])
+        self.assertEqual(list(matches("Nana", "")), [self.anna])
+        self.assertEqual(list(matches("Nan", "Smith")), [self.anna])
+        self.assertEqual(list(matches("Nana", "Brown")), [])
+
+
+class ItemFormTests(ItemTestCase):
+    def data(self, **overrides):
+        data = {"title": "Letter", "person": str(self.anna.pk)}
+        data.update(overrides)
+        return data
+
+    def test_requires_a_person(self):
+        form = ItemForm(data=self.data(person=""))
+        self.assertFalse(form.is_valid())
+        self.assertIn(NO_PERSON_MESSAGE, form.non_field_errors())
+
+    def test_associated_people_alone_are_enough(self):
+        form = ItemForm(data=self.data(person="", associated_people=[self.bob.pk]))
+        self.assertTrue(form.is_valid(), form.errors)
+        item = form.save()
+        self.assertIsNone(item.person)
+        self.assertEqual(list(item.associated_people.all()), [self.bob])
+
+    def test_saves_relationships_and_dates(self):
+        english = Language.objects.create(name="English")
+        letter = DocumentType.objects.create(name="Letter")
+        form = ItemForm(
+            data=self.data(
+                associated_people=[self.bob.pk],
+                languages=[english.pk],
+                document_type=letter.pk,
+                date_year="1952",
+                date_month="2",
+                date_day="29",
+            )
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        item = form.save()
+        item.refresh_from_db()
+        self.assertEqual(item.person, self.anna)
+        self.assertEqual(list(item.associated_people.all()), [self.bob])
+        self.assertEqual(list(item.languages.all()), [english])
+        self.assertEqual(item.document_type, letter)
+        self.assertEqual(item.date_earliest, datetime.date(1952, 2, 29))
+
+    def test_invalid_date_is_reported_on_year(self):
+        form = ItemForm(data=self.data(date_year="1950", date_month="2", date_day="29"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("date_year", form.errors)
+        form = ItemForm(data=self.data(associated_date_day="3"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("associated_date_year", form.errors)
+
+    def test_edit_cannot_remove_last_person(self):
+        item = self.make_item()
+        form = ItemForm(data=self.data(person=""), instance=item)
+        self.assertFalse(form.is_valid())
+        item.refresh_from_db()
+        self.assertEqual(item.person, self.anna)
+
+    def test_edit_replaces_people(self):
+        item = Item(title="Letter")
+        item.save_with_people([self.anna])
+        form = ItemForm(
+            data=self.data(person="", associated_people=[self.bob.pk]), instance=item
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        self.assertEqual(list(item.associated_people.all()), [self.bob])
+
+    def test_picker_renders_only_selected_options(self):
+        html = str(ItemForm(data=self.data(associated_people=[self.bob.pk]))["person"])
+        self.assertIn("data-picker", html)
+        self.assertIn(f'data-search-url="{reverse("archive:person_search")}"', html)
+        self.assertIn('data-create-kind="person"', html)
+        self.assertInHTML(
+            f'<option value="{self.anna.pk}" selected>Anna Smith</option>', html
+        )
+        self.assertNotIn("Bob", html)
+
+    def test_picker_keeps_submitted_selection_on_error(self):
+        form = ItemForm(
+            data=self.data(title="", associated_people=[self.bob.pk, self.anna.pk])
+        )
+        self.assertFalse(form.is_valid())
+        html = str(form["associated_people"])
+        self.assertInHTML(f'<option value="{self.bob.pk}" selected>Bob</option>', html)
+        self.assertInHTML(
+            f'<option value="{self.anna.pk}" selected>Anna Smith</option>', html
+        )
+
+
+class ItemViewTests(ItemTestCase):
+    def test_create_page(self):
+        response = self.client.get(reverse("archive:item_create"))
+        self.assertContains(response, "New item")
+        self.assertContains(response, 'id="person-create-modal"')
+        self.assertContains(response, "archive/js/picker.js")
+        self.assertContains(response, "Save the item before adding photos.")
+
+    def test_invalid_create_shows_errors_and_keeps_input(self):
+        response = self.client.post(
+            reverse("archive:item_create"),
+            {
+                "title": "Unsaved title",
+                "associated_people": [self.bob.pk],
+                "date_day": "3",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Item.objects.count(), 0)
+        self.assertContains(response, 'value="Unsaved title"')
+        self.assertContains(
+            response, f'<option value="{self.bob.pk}" selected>Bob</option>', html=True
+        )
+        response = self.client.post(
+            reverse("archive:item_create"), {"title": "No people"}
+        )
+        self.assertContains(response, NO_PERSON_MESSAGE)
+        self.assertEqual(Item.objects.count(), 0)
+
+    def test_create_redirects_to_view_mode(self):
+        response = self.client.post(
+            reverse("archive:item_create"),
+            {"title": "Census", "person": self.anna.pk, "date_year": "1911"},
+            follow=True,
+        )
+        item = Item.objects.get()
+        self.assertRedirects(response, reverse("archive:item_detail", args=[item.pk]))
+        self.assertContains(response, "Item created.")
+        self.assertContains(response, "1911")
+        self.assertNotContains(response, "<form")
+        self.assertContains(response, reverse("archive:item_edit", args=[item.pk]))
+
+    def test_detail_shows_metadata_read_only(self):
+        item = self.make_item(
+            title="Passport",
+            date_year=1950,
+            date_month=3,
+            location="Riga",
+            document_type=DocumentType.objects.create(name="Passport"),
+        )
+        item.associated_people.add(self.bob)
+        item.languages.add(Language.objects.create(name="Latvian"))
+        response = self.client.get(item.get_absolute_url())
+        for text in ["Passport", "1950-03", "Riga", "Latvian", "Anna Smith", "Bob"]:
+            self.assertContains(response, text)
+        self.assertContains(response, "Photo capture will be added")
+        self.assertNotContains(response, "<select")
+
+    def test_missing_item_is_404(self):
+        response = self.client.get(reverse("archive:item_detail", args=[999]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_edit(self):
+        item = self.make_item()
+        url = reverse("archive:item_edit", args=[item.pk])
+        response = self.client.get(url)
+        self.assertContains(response, 'value="Letter"')
+        self.assertContains(
+            response,
+            f'<option value="{self.anna.pk}" selected>Anna Smith</option>',
+            html=True,
+        )
+        response = self.client.post(url, {"title": "Renamed", "person": self.bob.pk})
+        self.assertRedirects(response, item.get_absolute_url())
+        item.refresh_from_db()
+        self.assertEqual((item.title, item.person), ("Renamed", self.bob))
+
+    def test_invalid_edit_does_not_save(self):
+        item = self.make_item()
+        url = reverse("archive:item_edit", args=[item.pk])
+        response = self.client.post(url, {"title": "Renamed", "person": ""})
+        self.assertContains(response, NO_PERSON_MESSAGE)
+        item.refresh_from_db()
+        self.assertEqual((item.title, item.person), ("Letter", self.anna))
+
+
+class PickerEndpointTests(TestCase):
+    def setUp(self):
+        self.anna = Person.objects.create(first_name="Anna", last_name="Smith")
+        self.anna.aliases.create(name="Nana")
+
+    def test_person_search_matches_alias(self):
+        response = self.client.get(reverse("archive:person_search"), {"q": "nan"})
+        self.assertEqual(
+            response.json(),
+            {
+                "results": [
+                    {"id": self.anna.pk, "text": "Anna Smith", "aliases": "Nana"}
+                ]
+            },
+        )
+
+    def test_person_create_validates(self):
+        response = self.client.post(reverse("archive:person_create"), {})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("first_name", response.json()["errors"])
+
+    def test_person_create_warns_about_matches_then_allows_confirm(self):
+        url = reverse("archive:person_create")
+        response = self.client.post(url, {"first_name": "Nana"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["matches"][0]["id"], self.anna.pk)
+        self.assertEqual(Person.objects.count(), 1)
+        response = self.client.post(url, {"first_name": "Nana", "confirm": "true"})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["text"], "Nana")
+        self.assertEqual(Person.objects.count(), 2)
+
+    def test_person_create_without_matches(self):
+        response = self.client.post(
+            reverse("archive:person_create"),
+            {"first_name": " Bob ", "last_name": "Jones"},
+        )
+        self.assertEqual(response.status_code, 201)
+        person = Person.objects.get(pk=response.json()["id"])
+        self.assertEqual((person.first_name, person.last_name), ("Bob", "Jones"))
+
+    def test_create_endpoints_require_post(self):
+        for name in ["person_create", "language_create", "document_type_create"]:
+            with self.subTest(name=name):
+                response = self.client.get(reverse(f"archive:{name}"))
+                self.assertEqual(response.status_code, 405)
+
+    def test_create_endpoints_require_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.post(reverse("archive:language_create"), {"name": "Welsh"})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Language.objects.exists())
+
+    def test_named_records(self):
+        for model, prefix in [
+            (Language, "language"),
+            (DocumentType, "document_type"),
+        ]:
+            with self.subTest(model=model.__name__):
+                create = reverse(f"archive:{prefix}_create")
+                response = self.client.post(create, {"name": " Letter "})
+                self.assertEqual(response.status_code, 201)
+                record = model.objects.get()
+                self.assertEqual(response.json(), {"id": record.pk, "text": "Letter"})
+                response = self.client.post(create, {"name": "LETTER"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["id"], record.pk)
+                self.assertEqual(model.objects.count(), 1)
+                response = self.client.post(create, {"name": "  "})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("name", response.json()["errors"])
+                search = reverse(f"archive:{prefix}_search")
+                self.assertEqual(
+                    self.client.get(search, {"q": "lett"}).json()["results"],
+                    [{"id": record.pk, "text": "Letter"}],
+                )
+                self.assertEqual(
+                    self.client.get(search, {"q": "xyz"}).json()["results"], []
+                )

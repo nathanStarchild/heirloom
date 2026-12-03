@@ -1,6 +1,9 @@
 {% extends "base_page.html" %}
 
 {% block content %}
-<h1 class="h3">Items</h1>
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0">Items</h1>
+  <a class="btn btn-primary btn-lg" href="{% url 'archive:item_create' %}"><i class="bi bi-plus-lg" aria-hidden="true"></i> New item</a>
+</div>
 <p class="text-body-secondary">The item list and search will appear here.</p>
 {% endblock %}
