@@ -26,9 +26,12 @@ python manage.py migrate
 python manage.py runserver
 ```
 
-The project uses SQLite (`db.sqlite3`), which is created locally and ignored by
-Git. Local media and staging files are stored under `media/` and `staging/`;
-these are also ignored.
+The project uses SQLite (`db.sqlite3` by default), which is created locally and
+ignored by Git. Photos awaiting upload are staged under `staging/`, also ignored.
+
+Run `python manage.py migrate` again whenever you pull changes that add
+migrations, and once for any new, empty database. `runserver` warns about
+unapplied migrations but does not apply them.
 
 ## Verification
 
@@ -109,7 +112,84 @@ export DJANGO_DEBUG=true
 export DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.1.20
 ```
 
-Google Drive settings are not needed yet; their variables will be documented
-when the Drive integration is added.
+### Google Drive and storage variables
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_OAUTH_CLIENT_ID` | Desktop OAuth client ID from the Google Cloud project. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Matching client secret. Keep out of source control. |
+| `GOOGLE_DRIVE_REFRESH_TOKEN` | Printed by `manage.py drive_authorize`. Secret; treat like a password. |
+| `GOOGLE_DRIVE_FOLDER_ID` | Archive root folder ID printed by `manage.py drive_authorize`. |
+| `HEIRLOOM_STAGING_DIR` | Optional local staging directory for photos awaiting upload; defaults to `staging/`. Created on demand. |
+| `HEIRLOOM_DATABASE_PATH` | Optional SQLite file path; defaults to `db.sqlite3`. Relative paths are resolved from the repository root. |
+
+With all four Google variables unset, Drive is not configured: the app runs and
+uploads fail with a "Google Drive is not configured" error. The client ID and
+secret alone are valid, because `drive_authorize` needs them before the token
+and folder exist. Setting the refresh token or folder ID without both client
+values stops startup with an error. Secret values are never logged or shown.
+
+### Google setup (once)
+
+After the `drive_authorize` command exists (Phase 2, step 3):
+
+1. In <https://console.cloud.google.com/>, create a project (for example
+   `Heirloom`) and enable the **Google Drive API**.
+2. In **Google Auth Platform**, create the app (name `Heirloom`, audience
+   **External**), add only the scope
+   `https://www.googleapis.com/auth/drive.file`, and **Publish app** so it is
+   **In production**. (Testing-mode refresh tokens expire after 7 days; with only
+   this scope no verification is needed.)
+3. Create a **Desktop app** OAuth client and copy the client ID and secret
+   immediately. Keep them out of the repository.
+4. Export `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, then run
+   `python manage.py drive_authorize`. Sign in as the account that will own the
+   archive (use a private window if another Google account is signed in). It
+   prints `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID`; store them
+   with the other variables.
+5. The owner may rename, move or share the `Heirloom archive` folder but must
+   not delete it. Access can be revoked at
+   <https://myaccount.google.com/permissions>; re-run
+   `drive_authorize --folder-id <existing id>` for a new token.
+6. For development, run step 4 with your own account and
+   `--folder-name "Heirloom dev"`. The Cloud project and client are shared; only
+   the token and folder ID differ between profiles.
+
+### Development and real profiles
+
+Keep development and the real archive apart. Each profile uses its own
+database, staging directory, and Google token and folder; the client ID and
+secret are shared. Databases (`*.sqlite3`) and `staging*/` directories are
+ignored by Git.
+
+```bash
+# Development profile (your own Google account)
+export HEIRLOOM_DATABASE_PATH=dev.sqlite3
+export HEIRLOOM_STAGING_DIR=staging-dev
+export GOOGLE_DRIVE_REFRESH_TOKEN=...   # your token
+export GOOGLE_DRIVE_FOLDER_ID=...       # your "Heirloom dev" folder
+
+# Real archive profile (defaults: db.sqlite3 and staging/)
+unset HEIRLOOM_DATABASE_PATH HEIRLOOM_STAGING_DIR
+export GOOGLE_DRIVE_REFRESH_TOKEN=...   # the owner's token
+export GOOGLE_DRIVE_FOLDER_ID=...       # the real archive folder
+```
+
+Never share a staging directory between profiles: pending photos in it would be
+uploaded to whichever Drive folder is configured at the time. Automated tests use
+Django's throwaway test database and must override `HEIRLOOM_STAGING_DIR`
+(`settings.HEIRLOOM_STAGING_DIR`) with a temporary directory.
+
+Each database file tracks its migrations separately:
+
+- a new database needs `python manage.py migrate` before first use;
+- when new migrations are added, run `migrate` once per database (dev and
+  real), with that profile's environment set;
+- `migrate` acts on whichever database `HEIRLOOM_DATABASE_PATH` currently
+  selects, so check the active profile first.
+
+SQLite is opened with a 20 second timeout and immediate transactions, so
+threaded `runserver` requests wait rather than failing with "database is
+locked".
 
 Do not expose the development server beyond the trusted local network.

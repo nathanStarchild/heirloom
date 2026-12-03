@@ -79,9 +79,22 @@ WSGI_APPLICATION = "config.wsgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        "NAME": env.get_path(
+            "HEIRLOOM_DATABASE_PATH", BASE_DIR / "db.sqlite3", BASE_DIR
+        ),
+        # Runserver is threaded and uploads write status to SQLite.
+        "OPTIONS": {"timeout": 20, "transaction_mode": "IMMEDIATE"},
     }
 }
+
+
+# Google Drive storage and local staging for photos awaiting upload
+
+GOOGLE_DRIVE = env.get_google_drive()
+
+HEIRLOOM_STAGING_DIR = env.get_path(
+    "HEIRLOOM_STAGING_DIR", BASE_DIR / "staging", BASE_DIR
+)
 
 
 # Password validation

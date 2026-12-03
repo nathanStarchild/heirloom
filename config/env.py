@@ -2,6 +2,7 @@
 
 import os
 import re
+from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -55,3 +56,35 @@ def get_allowed_hosts(environ=os.environ):
             "schemes, ports, or paths."
         )
     return hosts
+
+
+def get_path(name, default, base_dir, environ=os.environ):
+    """Return an optional path variable; relative paths resolve against base_dir."""
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return Path(default)
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else Path(base_dir) / path
+
+
+def get_google_drive(environ=os.environ):
+    """Return the Google settings as a dict, validating the combination.
+
+    All four unset means Drive is not configured. The client ID and secret alone
+    are valid, because drive_authorize needs them before the token and folder exist.
+    """
+    names = {
+        "client_id": "GOOGLE_OAUTH_CLIENT_ID",
+        "client_secret": "GOOGLE_OAUTH_CLIENT_SECRET",
+        "refresh_token": "GOOGLE_DRIVE_REFRESH_TOKEN",
+        "folder_id": "GOOGLE_DRIVE_FOLDER_ID",
+    }
+    config = {key: environ.get(name, "").strip() for key, name in names.items()}
+    if (config["refresh_token"] or config["folder_id"]) and not (
+        config["client_id"] and config["client_secret"]
+    ):
+        raise ImproperlyConfigured(
+            "GOOGLE_DRIVE_REFRESH_TOKEN or GOOGLE_DRIVE_FOLDER_ID is set without "
+            "both GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET."
+        )
+    return config

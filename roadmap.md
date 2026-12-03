@@ -39,9 +39,12 @@ Record answers and rationale here before implementation; update the later phases
 
 ### Google Drive and data safety
 
-- [x] **Drive folder and access:** The user's sister will create the Google Drive folder and share it with the account used by the app. Integrate with that folder through a suitable Django storage backend or Drive API approach; confirm the specific account and setup during implementation. The family will manage protection and sharing of the Drive folder.
-- [x] **Credentials:** Supply tokens, API keys, and other application credentials via environment variables, not the repository. Determine the minimum Google authorization setup needed for the chosen integration during implementation. Handling exceptional cases such as revoked access is not a project priority.
-- [x] **Failed uploads:** Stage captures locally until Drive confirms upload. Show pending, failed, and uploaded states, retain failed captures, and provide a way to retry; do not report an upload as successful before confirmation.
+- [x] **Drive account and authorization:** The archive lives in the sister's personal Gmail My Drive. Use OAuth user credentials with a long-lived refresh token from a one-time sign-in by the sister, not a service account: service accounts have no My Drive storage quota and can only upload to Shared Drives, which require Google Workspace. Uploaded files are owned by, and count against the storage of, the sister's account.
+- [x] **Scope and folder:** Request only the `https://www.googleapis.com/auth/drive.file` scope, which grants access only to files and folders the app creates. Because the app cannot see folders it did not create, the one-time setup command creates the archive root folder in her My Drive. She may then rename, move, and share it with family; the app keeps access through the stored folder ID. Because `drive.file` is a non-sensitive scope, the Google OAuth app can be published "In production" without Google verification, so the refresh token does not expire after 7 days as it would in Testing mode. The family manages protection and sharing of the folder.
+- [x] **Library:** Do not use a Django storage backend. `django-googledrive-storage` has been unmaintained since 2021, depends on the deprecated `oauth2client`, and would hide the staging and status states this project needs. Use Google's official `google-api-python-client`, `google-auth`, and `google-auth-oauthlib` from a small app module.
+- [x] **Drive layout:** Create one subfolder per Item inside the archive root and give files descriptive names. The app references files and folders by permanent Drive ID, never by path, so a later layout change is a one-off move command and does not break references.
+- [x] **Credentials:** Supply tokens, API keys, and other application credentials via environment variables, not the repository. Handling exceptional cases such as revoked access is not a project priority beyond a clear error and re-running the setup command.
+- [x] **Failed uploads:** Stage captures locally until Drive confirms upload. Show pending, failed, and uploaded states, retain failed captures, and provide a way to retry; do not report an upload as successful before confirmation. After Drive confirms an upload and its checksum, delete the local staged copy; the app then shows photos fetched from Drive.
 - [x] **Backups and restores:** Out of scope for now. Local staging supports upload recovery but is not a backup.
 
 ### Hosting and access
@@ -126,19 +129,130 @@ Build the pages described in Phase 0 under **Interface** with ordinary Django fo
 
 ## Phase 2: Drive storage and upload recovery
 
-- [ ] Implement the selected authorization and storage integration with configuration appropriate to the chosen host.
-- [ ] Stage captures durably, upload them to the designated Drive folder, and persist the resulting file references. Expose pending, successful, and failed states with actionable retry or recovery.
-- [ ] Handle interrupted uploads and retries without silently losing captures or claiming success. Avoid creating duplicate files on retry where practical.
-- [ ] Ensure original Drive files are not implicitly deleted and provide access to stored photos. Deletion workflows remain deferred; backups and restores are out of scope.
-- [ ] Test with a real non-sensitive Drive folder, including a failed upload and retry.
+Implement the steps below in order. See Phase 0 **Google Drive and data safety** for the decisions behind them. Phase 2 builds the staging and upload service plus a plain file-upload form on the Item page. The form is the test entry point for this phase and a lasting fallback for photos taken elsewhere. Phase 3 reuses the same service for phone captures. The app must still run and pass tests with no Google configuration; only uploads need it.
 
-**Exit:** A captured file is staged locally, reaches the intended Drive location, and remains associated with the right record; a failed upload can be retried.
+### 1. Manual Google setup (done by the user, not an agent)
+
+Do this once, after the `drive_authorize` command in step 3 exists. Any Google account can own the Cloud project; only the final sign-in must be the sister's account. Google renames console menus occasionally; the names below match the "Google Auth Platform" console.
+
+1. Go to <https://console.cloud.google.com/>, sign in, and create a project, for example `Heirloom`.
+2. In **APIs & Services → Library**, search for **Google Drive API** and click **Enable**.
+3. Open **Google Auth Platform** (also reachable as **APIs & Services → OAuth consent screen**) and click **Get started**. Enter app name `Heirloom` and a support email, choose **Audience: External**, add a contact email, accept the policy, and create.
+4. Under **Data Access → Add or remove scopes**, add `https://www.googleapis.com/auth/drive.file` ("See, edit, create, and delete only the specific Google Drive files you use with this app") and save. Do not add any other Drive scope.
+5. Under **Audience**, click **Publish app** so the status is **In production**. With only `drive.file`, no verification is needed. Do not leave it in **Testing**: testing refresh tokens expire after 7 days.
+6. Under **Clients → Create client**, choose application type **Desktop app**, name it `Heirloom laptop`, and create it. Copy the **Client ID** and **Client secret** immediately, or download the JSON, because the secret may not be shown again. Keep them out of the repository.
+7. On the laptop, export `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` (see step 2), then run `python manage.py drive_authorize`. A browser opens on the laptop. The sister signs in with her account; use a private window if another Google account is already signed in. She approves access, and the command prints `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID`. Store them with the other environment variables; the refresh token is a password-equivalent secret.
+8. In her Drive, the sister can rename, move, or share the new `Heirloom archive` folder with family. Do not delete it. To revoke access later, she can remove "Heirloom" at <https://myaccount.google.com/permissions>; re-running `drive_authorize --folder-id <existing id>` issues a new token for the existing folder.
+9. **Development:** Before the real setup, a developer can run step 7 with their own Google account, using `--folder-name "Heirloom dev"` and the dev profile from step 2. The Cloud project and client are shared; only the refresh token and folder ID differ between profiles.
+
+### 2. Dependencies and configuration
+
+- [x] Add `google-api-python-client`, `google-auth`, and `google-auth-oauthlib` to `requirements.txt`, pinned to exact versions. Versions current when this was written: 2.202.0, 2.63.2, and 1.5.0. Do not add `django-storages`, `django-googledrive-storage`, or `oauth2client`. Pillow is still not needed.
+- [x] Read the following in `config/env.py` and `config/settings.py`, with tests in the existing style:
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_OAUTH_CLIENT_ID` | Desktop OAuth client ID from setup step 6. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Matching client secret. Treat as a secret. |
+| `GOOGLE_DRIVE_REFRESH_TOKEN` | Printed by `drive_authorize`. Secret. |
+| `GOOGLE_DRIVE_FOLDER_ID` | Archive root folder ID printed by `drive_authorize`. |
+| `HEIRLOOM_STAGING_DIR` | Optional local staging directory; defaults to `BASE_DIR / "staging"` (already Git-ignored). Create it on demand. |
+| `HEIRLOOM_DATABASE_PATH` | Optional SQLite file path; defaults to `BASE_DIR / "db.sqlite3"`. Relative paths resolve against `BASE_DIR`. |
+
+- [x] **Separate dev and real archives:** Manual development against a developer's own Drive must not share a database or staging directory with the real archive. Pending dev photos in a shared staging directory could be uploaded to the real Drive by `upload_pending`, and dev Items keep Drive folder IDs from the dev account. Add `*.sqlite3`, `*.sqlite3-journal`, and `/staging*/` to `.gitignore`. In the README, document a dev profile (for example `HEIRLOOM_DATABASE_PATH=dev.sqlite3`, `HEIRLOOM_STAGING_DIR=staging-dev`, and the developer's own Google token and folder) alongside the real archive profile. Automated tests already use Django's throwaway test database and must override the staging directory with a temporary directory. The README must also explain that each database file tracks its migrations separately:
+  - a new database needs `python manage.py migrate` before first use;
+  - when new migrations are added, run `migrate` once per database (dev and real), with that profile's environment set;
+  - `migrate` acts on whichever database `HEIRLOOM_DATABASE_PATH` currently selects, so check the active profile first.
+
+- [x] All four Google variables unset means Drive is not configured. The app runs and uploads fail with a clear "Google Drive is not configured" error. The client ID and secret alone are valid, because `drive_authorize` needs them before the other two exist. Setting a refresh token or folder ID without both client values raises `ImproperlyConfigured` at startup. Never log or display secret values.
+- [x] Runserver handles requests in threads and uploads write status to SQLite. Set the SQLite `OPTIONS` to `{"timeout": 20, "transaction_mode": "IMMEDIATE"}` to avoid "database is locked" errors.
+- [x] Document the variables, the manual setup from step 1, and the commands in the README. Replace the README's "Planned for Phase 2 (not yet implemented)" subsection with final documentation.
+
+### 3. Drive client and `drive_authorize` command
+
+- [ ] Create `archive/drive.py` with a thin `DriveClient` class. It is the only code that imports Google libraries, so tests can substitute an in-memory `FakeDriveClient`. Build credentials as `google.oauth2.credentials.Credentials(token=None, refresh_token=..., client_id=..., client_secret=..., token_uri="https://oauth2.googleapis.com/token", scopes=[DRIVE_FILE_SCOPE])` and a service with `googleapiclient.discovery.build("drive", "v3", credentials=..., cache_discovery=False)`. Service objects are not thread-safe, so create a new `DriveClient` per operation or request rather than sharing one globally. Provide a `get_drive_client()` factory that raises a clear error when Drive is not configured.
+- [ ] `DriveClient` methods:
+  - `generate_id()` uses `files().generateIds(count=1, space="drive", type="files")`.
+  - `get_file(file_id)` returns metadata (`id, name, mimeType, md5Checksum, size, trashed, parents`) or `None` on a 404.
+  - `create_folder(file_id, name, parent_id)` creates a folder with mimeType `application/vnd.google-apps.folder`.
+  - `upload_file(file_id, name, parent_id, path, mimetype, app_properties)` uses `MediaFileUpload(path, mimetype=..., resumable=True, chunksize=8 * 1024 * 1024)` and calls `next_chunk()` until done, requesting `fields="id,md5Checksum,size"`.
+  - `open_media(file_id)` returns a streaming response for `alt=media` using `google.auth.transport.requests.AuthorizedSession`.
+  - `create_folder` and `upload_file` treat HTTP 409 (ID already used) as "already exists" and return `get_file(file_id)`.
+- [ ] The app must never call Drive delete, trash, or permission-changing endpoints. Add a test or comment guarding this.
+- [ ] Add the `archive/management/commands/drive_authorize.py` management command:
+  - Use `google_auth_oauthlib.flow.InstalledAppFlow.from_client_config` with the env client ID and secret, `auth_uri` `https://accounts.google.com/o/oauth2/auth`, `token_uri` `https://oauth2.googleapis.com/token`, and the `drive.file` scope.
+  - Call `run_local_server(port=0, access_type="offline", prompt="consent")` to guarantee a refresh token. Support `--no-browser`, which prints the URL to open on the same laptop.
+  - Unless `--folder-id` is given, create a folder named `Heirloom archive` in the user's My Drive root (or `--folder-name`).
+  - Print the two `export` lines for the refresh token and folder ID, with a warning to keep the token secret.
+  - Verify the folder is reachable with the new credentials before printing success.
+
+### 4. Model changes and migration
+
+Add these fields and generate a migration; existing Photo rows (there should be none) become `failed` with an explanatory error.
+
+| Model | New fields |
+|---|---|
+| **Item** | `drive_folder_id` (`CharField`, blank): the Item's Drive subfolder ID, set the first time a photo of the Item uploads. Not user-editable. |
+| **Photo** | `upload_id` (`UUIDField`, default `uuid.uuid4`, unique, not editable), `status` (`TextChoices`: `pending`, `uploading`, `uploaded`, `failed`; default `pending`; indexed), `staged_file` (`FileField`, blank, using a callable returning a `FileSystemStorage` rooted at the staging directory; name `<upload_id><ext>`), `original_filename`, `content_type`, `size` (`PositiveBigIntegerField`), `md5` (32 hex characters, computed during staging), `drive_file_id` (blank), `upload_attempts` (default 0), `upload_started_at` and `uploaded_at` (nullable `DateTimeField`), and `upload_error` (`TextField`, blank). |
+
+- [ ] Add a `CheckConstraint` requiring `drive_file_id` to be non-empty when `status` is `uploaded`.
+- [ ] Record Drive IDs with conditional queryset updates such as `Item.objects.filter(pk=..., drive_folder_id="").update(...)` so concurrent requests cannot overwrite each other. Re-read the row afterwards. These updates do not touch the date fields, so skipping `Item.save()` is safe here; note this beside the code.
+- [ ] Keep `Photo.item` as `PROTECT`. Deletion workflows remain deferred.
+
+### 5. Staging and upload service
+
+Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 will call:
+
+- [ ] `stage_photo(item, uploaded_file, title="") -> Photo` streams the upload to a temporary file in the staging directory while computing MD5 and size. It then calls `fsync`, moves the file into place with `os.replace`, and creates the Photo with status `pending` and `order` set to one more than the Item's highest existing order (or 0), inside a transaction. Accept `image/*` content types only. Do not resize or recompress, and do not set an app-level size limit. If the database write fails, remove the staged file.
+- [ ] `upload_photo(photo, client=None) -> Photo` runs synchronously in the caller's thread:
+  1. **Claim** the photo with one conditional update: set `status=uploading`, `upload_started_at=now`, increment `upload_attempts`, and clear `upload_error`. It matches only if `status` is `pending` or `failed`, or `uploading` with `upload_started_at` older than `STALE_UPLOAD_MINUTES = 15`. If no row matches, return the current state without uploading; this prevents duplicate concurrent uploads.
+  2. **Item folder:** If `item.drive_folder_id` is empty, store `client.generate_id()` with a conditional update. If `get_file` returns `None`, create the folder with that ID inside `GOOGLE_DRIVE_FOLDER_ID`, named `"{item.pk:05d} {item.title}"`.
+  3. **File ID:** If `photo.drive_file_id` is empty, store a generated ID before uploading. Pre-generated IDs make retries idempotent: a retry cannot create a second copy.
+  4. **Check first:** Call `get_file(photo.drive_file_id)`. If it exists, the earlier attempt reached Drive even if its response was lost; skip to verification. If not, upload the staged file. If the staged file is missing at this point, fail with a clear error.
+  5. **Upload** with name `"{item.pk:05d}-{order:02d} {item.title}{ext}"`, the Item folder as parent, and `appProperties` `{"heirloom_item_id": ..., "heirloom_upload_id": ...}` to aid future recovery. Sanitise `/` and control characters in names and truncate titles to keep names under 150 characters.
+  6. **Verify** that Drive's `md5Checksum` and `size` match the local values and that the file is not trashed. On a match, set `status=uploaded` and `uploaded_at`. After the transaction commits, delete the staged file and clear `staged_file`. On a mismatch, set `failed` with a clear error, clear `drive_file_id` so the next retry uploads under a fresh ID, and keep the local file. For a trashed file, ask the user to restore it from Drive's trash.
+  7. On any exception (`HttpError`, `google.auth.exceptions.RefreshError` or `TransportError`, `OSError`, timeouts, or Drive not configured), set `failed` with a short, user-facing `upload_error` and keep the staged file. Log the full exception without secrets. For a `RefreshError`, tell the user to re-run `drive_authorize`.
+- [ ] Never mark `uploaded` without a successful verification response from Drive.
+
+### 6. Views, Item page, and recovery command
+
+- [ ] **Stage:** `POST /items/<pk>/photos/` takes a multi-file `<input type="file" accept="image/*" multiple>` form in the Item page's photo section. It stages each file in submitted order, then redirects back to the Item page. Staging must return quickly; it does not upload.
+- [ ] **Upload or retry:** `POST /photos/<pk>/upload/` calls `upload_photo` and returns JSON: `id`, `status`, `upload_error`, `drive_url`. On load, the Item page JavaScript uploads each `pending` photo one at a time through this endpoint. Show status badges (pending, uploading, uploaded, failed with the error), a **Retry** button on failed photos, and a toast for failures. Use the `base.js` fetch helper and pass URLs through `data-` attributes.
+- [ ] **Photo file:** `GET /photos/<pk>/file/` serves the staged file with `FileResponse` when present. Otherwise, for an uploaded photo, it streams from Drive with `StreamingHttpResponse` and `Cache-Control: private, max-age=86400`, because content never changes for a photo. It returns 404 otherwise.
+- [ ] **Item page display:** Show photos in order as lazy-loaded `<img>` elements using the photo file endpoint, with an "Open in Drive" link to `https://drive.google.com/file/d/<id>/view`. That link works for anyone the folder is shared with. Thumbnails are a Phase 4 concern.
+- [ ] **Recovery command:** Add `python manage.py upload_pending`, which uploads every `pending`, `failed`, and stale `uploading` photo in order and prints a summary. It is used after an outage or crash.
+
+### 7. Verification
+
+- [ ] Add tests using `FakeDriveClient` and a temporary `HEIRLOOM_STAGING_DIR` (`override_settings`). Do not make real network calls in tests. Cover:
+  - environment validation, including partial configuration;
+  - staging (checksum, ordering, and non-image rejection);
+  - a successful upload that deletes the staged file and creates the Item folder once across two photos;
+  - an API failure that keeps the file, records the error, and succeeds on retry;
+  - a lost response, where the file already exists on Drive and a retry verifies without re-uploading;
+  - a checksum mismatch;
+  - a missing staged file;
+  - claim locking, with a second call while uploading doing nothing;
+  - stale `uploading` recovery;
+  - "not configured" behaviour;
+  - the photo file view from staging and from Drive;
+  - the upload endpoint's JSON;
+  - `upload_pending`.
+- [ ] With real credentials and a non-sensitive test Item, do a manual check and record the results in the README:
+  - upload two photos and confirm the Item subfolder, names, and order in Drive and in the app;
+  - check that the downloaded file's MD5 matches the original;
+  - disconnect the network mid-upload, confirm the failure state and kept file, reconnect, and retry;
+  - stop the server during an upload, restart, and run `upload_pending`;
+  - rename and move the archive folder in Drive and confirm uploads still work.
+- [ ] Run `manage.py check`, the targeted tests, and the Black pre-commit hook.
+
+**Exit:** A selected file is staged locally, reaches the Item's subfolder in the sister's Drive with a verified checksum, and stays linked to the right Photo. The local copy is deleted only after verification. A failed or interrupted upload is visible and can be retried without creating duplicates.
 
 ## Phase 3: Laptop and phone capture session
 
 - [ ] Build the laptop workflow to save a valid Item, start/end a session, approve or deny a QR-joined phone, see connection and upload status, review each captured still, and choose upload or retake before continuing to the next ordered photo.
 - [ ] Build the phone joining and camera page, including permission requests, rear-camera selection, explicit connection state, and handling of disconnects or expired sessions. Start a new session after a disconnect.
-- [ ] Implement high-quality remote capture and still review using a suitable transport, automatic camera settings, and the original capture. Live preview and manual camera controls are not required initially.
+- [ ] Implement high-quality remote capture and still review using a suitable transport, automatic camera settings, and the original capture. Live preview and manual camera controls are not required initially. Keep unconfirmed captures out of the Photo table; when the operator chooses upload, call Phase 2's `stage_photo` then `upload_photo`, so a retake never touches an uploaded photo.
 - [ ] Protect session joining and state-changing operations according to the Phase 0 access decision. Avoid exposing private archive data unnecessarily to the phone.
 - [ ] Exercise the full workflow on the actual laptop and phone, including denied pairing, failed upload, disconnection and new-session recovery, page refresh, duplicate capture requests, retakes, and multi-page documents.
 
@@ -162,6 +276,7 @@ Build the pages described in Phase 0 under **Interface** with ordinary Django fo
 - Live preview, more camera controls, image correction, and batch capture if not included in the first workflow.
 - More advanced search, bulk editing, and portable archive export if needed later.
 - Running on the sister's computer, Docker or Raspberry Pi hosting, and app logins if needed.
+- Renaming an Item's Drive subfolder when its title changes, local thumbnails, and a command to change the Drive layout if needed.
 
 ## Reference: skipped feasibility phase
 
