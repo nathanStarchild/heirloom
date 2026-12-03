@@ -1,0 +1,16 @@
+{% load archive_ui %}{% if field.is_hidden %}{{ field }}{% elif field|is_checkbox %}
+<div class="mb-3 form-check">
+  {% bootstrap_widget field %}
+  <label class="form-check-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+  {% include "includes/form_field_feedback.html" %}
+</div>{% elif field.use_fieldset %}
+<fieldset class="mb-3">
+  {% if field.label %}<legend class="form-label fs-6">{{ field.label }}</legend>{% endif %}
+  {% bootstrap_widget field %}
+  {% include "includes/form_field_feedback.html" %}
+</fieldset>{% else %}
+<div class="mb-3">
+  {% if field.label %}<label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>{% endif %}
+  {% bootstrap_widget field %}
+  {% include "includes/form_field_feedback.html" %}
+</div>{% endif %}

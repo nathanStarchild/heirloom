@@ -1,0 +1,17 @@
+{% with url_name=request.resolver_match.url_name %}
+<nav class="navbar navbar-expand-sm bg-body-tertiary border-bottom">
+  <div class="container">
+    <a class="navbar-brand" href="{% url 'archive:home' %}"><i class="bi bi-archive" aria-hidden="true"></i> Heirloom</a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#main-nav" aria-controls="main-nav" aria-expanded="false" aria-label="Toggle navigation">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="main-nav">
+      <ul class="navbar-nav">
+        <li class="nav-item">
+          <a class="nav-link{% if url_name == 'home' %} active{% endif %}" {% if url_name == 'home' %}aria-current="page" {% endif %}href="{% url 'archive:home' %}">Items</a>
+        </li>
+      </ul>
+    </div>
+  </div>
+</nav>
+{% endwith %}

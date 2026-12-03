@@ -1,9 +1,19 @@
 import datetime
+import json
+import re
 
+from django import forms
+from django.contrib import messages
+from django.contrib.messages.middleware import MessageMiddleware
+from django.contrib.sessions.middleware import SessionMiddleware
+from django.contrib.staticfiles import finders
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import ProtectedError
-from django.test import SimpleTestCase, TestCase
+from django.template.loader import render_to_string
+from django.templatetags.static import static
+from django.test import RequestFactory, SimpleTestCase, TestCase
+from django.urls import reverse
 
 from .dates import date_bounds, format_partial_date, validate_partial_date
 from .models import DocumentType, Item, Language, Person, Photo
@@ -249,3 +259,75 @@ class PhotoOrderingTests(ItemTestCase):
         Photo.objects.create(item=item)
         with self.assertRaises(ProtectedError):
             item.delete()
+
+
+class BaseTemplateTests(TestCase):
+    def test_home_renders_base_page(self):
+        response = self.client.get(reverse("archive:home"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "base_page.html")
+        self.assertTemplateUsed(response, "includes/navbar.html")
+        self.assertTemplateUsed(response, "includes/messages.html")
+        self.assertContains(response, 'name="csrf-token"')
+        self.assertContains(response, 'id="django-messages"')
+        self.assertIn("csrftoken", response.cookies)
+
+    def test_shared_assets_are_linked_and_present(self):
+        response = self.client.get(reverse("archive:home"))
+        for path in [
+            "archive/vendor/bootstrap-5.3.9/css/bootstrap.min.css",
+            "archive/vendor/bootstrap-icons-1.13.2/bootstrap-icons.min.css",
+            "archive/vendor/tom-select-2.7.0/css/tom-select.bootstrap5.min.css",
+            "archive/vendor/cash-8.1.5/cash.min.js",
+            "archive/vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js",
+            "archive/vendor/tom-select-2.7.0/js/tom-select.complete.min.js",
+            "archive/js/base.js",
+        ]:
+            with self.subTest(path=path):
+                self.assertContains(response, static(path))
+                self.assertIsNotNone(finders.find(path))
+        self.assertIsNotNone(
+            finders.find(
+                "archive/vendor/bootstrap-icons-1.13.2/fonts/bootstrap-icons.woff2"
+            )
+        )
+
+    def test_django_messages_are_exposed_as_json(self):
+        request = RequestFactory().get("/")
+        SessionMiddleware(lambda r: None).process_request(request)
+        MessageMiddleware(lambda r: None).process_request(request)
+        messages.error(request, "Something <went> wrong")
+        html = render_to_string("archive/home.html", request=request)
+        payload = re.search(
+            r'<script id="django-messages" type="application/json">(.*?)</script>',
+            html,
+        )
+        self.assertEqual(
+            json.loads(payload.group(1)),
+            [{"message": "Something <went> wrong", "level": "error"}],
+        )
+        self.assertTrue(messages.get_messages(request).used)
+
+
+class FormFieldTemplateTests(SimpleTestCase):
+    class SampleForm(forms.Form):
+        name = forms.CharField(help_text="Full name")
+        kind = forms.ChoiceField(choices=[("a", "A"), ("b", "B")])
+        agree = forms.BooleanField()
+        secret = forms.CharField(widget=forms.HiddenInput)
+
+    def test_fields_use_bootstrap_classes(self):
+        html = str(self.SampleForm())
+        self.assertInHTML('<label class="form-label" for="id_name">Name</label>', html)
+        self.assertIn('class="form-control"', html)
+        self.assertIn('class="form-select"', html)
+        self.assertIn('class="form-check-input"', html)
+        self.assertIn('<div class="form-text" id="id_name_helptext">', html)
+        self.assertInHTML('<input type="hidden" name="secret" id="id_secret">', html)
+
+    def test_errors_are_shown_with_invalid_styling(self):
+        form = self.SampleForm(data={})
+        html = form["name"].as_field_group()
+        self.assertIn("form-control is-invalid", html)
+        self.assertIn('aria-invalid="true"', html)
+        self.assertIn('<div class="invalid-feedback d-block">', html)

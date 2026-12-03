@@ -42,6 +42,28 @@ these are also ignored.
   Item instead.
 - People, document types and items with photos are protected from deletion.
 
+## Frontend assets
+
+Pages extend `templates/base_page.html`. Shared JavaScript lives in
+`archive/static/archive/js/base.js`, which provides `showMessage(text, level)`
+for the toast pop-up and `fetchJSON(url, options)` for requests that send
+Django's CSRF token. Django form fields render through
+`templates/includes/form_field.html` with Bootstrap classes.
+
+Pinned frontend libraries are vendored under `archive/static/archive/vendor/`
+so the app works offline; no CDN or npm install is needed at runtime:
+
+| Library | Version | Files from the npm package |
+|---|---|---|
+| Cash (`cash-dom`) | 8.1.5 | `dist/cash.min.js` |
+| Bootstrap | 5.3.9 | `dist/css/bootstrap.min.css`, `dist/js/bootstrap.bundle.min.js` (with source maps) |
+| Tom Select | 2.7.0 | `dist/js/tom-select.complete.min.js`, `dist/css/tom-select.bootstrap5.min.css` (with source maps) |
+| Bootstrap Icons | 1.13.2 | `font/bootstrap-icons.min.css`, `font/fonts/bootstrap-icons.woff*` |
+
+To upgrade one, fetch the new release with `npm pack <package>@<version>`,
+copy the same files and its licence into a new version-named directory,
+and update the paths in `templates/base_page.html` and the tests.
+
 ## Environment configuration
 
 The application reads these environment variables at startup and refuses to

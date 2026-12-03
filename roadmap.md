@@ -22,6 +22,12 @@ Record answers and rationale here before implementation; update the later phases
 - [x] **Deletion and duplicates:** Defer deletion and duplicate-merge workflows. Make reasonable Django `on_delete` choices during implementation while preserving the people requirement and avoiding implicit deletion of original Drive files.
 - [x] **Search:** Make essentially all archive metadata and text searchable, including names and aliases, people, dates, locations, languages, document types, transcription, translation, and notes. Export is not currently in scope.
 
+### Interface
+
+- [x] **Item page:** The Item page is the app's central page and will later host photo capture. A single page shows an existing Item read-only, with an Edit button that switches it to editable fields; the same page creates new Items. It contains all Item metadata: title, both partial dates, description, location, transcription, translation, notes, document type, languages, primary person, and associated people, plus a photo section to be completed in Phase 3. After saving, the Item is shown in view mode on this page, ready for photos.
+- [x] **Related records:** Select people, languages, and document types with type-to-search pickers; person searches match aliases as well as names. If no suitable record exists, create one from the Item page with a small background request that saves it immediately, so it remains available even if the Item is abandoned. The inline person form takes only first and last name and warns about possible matches by name or alias, but allows creating the person anyway. Aliases are managed on the person page.
+- [x] **Other pages:** The home page is the Item list and search, with a prominent "New item" button. People have a list/search page and a person page for editing names, managing aliases, and listing items where they are the primary or an associated person. Languages and document types have no management pages for now; they are created inline only.
+
 ### Photography workflow
 
 - [x] **Devices:** Target Android phones and Chrome, starting with a Pixel 10 and testing another Android phone when available. Use broadly supported browser capabilities rather than relying on features exclusive to recent phones. Prefer the rear camera; check camera permission, screen locking, and session reliability on actual devices and address compatibility issues as they arise.
@@ -46,10 +52,12 @@ Record answers and rationale here before implementation; update the later phases
 
 ## Development and style
 
-- Use Python, Django, SQLite, Django templates, and vanilla JavaScript. jQuery and Bootstrap are familiar options, but neither is required from the start; decide whether they add value when the interface needs them. Avoid adding a frontend framework without a concrete reason.
+- Use Python, Django, SQLite, Django templates, and JavaScript without a frontend framework. Use **Cash** instead of jQuery for terse, jQuery-style DOM selection, events, and manipulation; write `.on("click", fn)` rather than shortcut methods, and use `fetch` through the `base.js` helper rather than `$.ajax`. Vendor a pinned Cash build as a static file rather than loading it from a CDN. Use **Bootstrap 5** (its bundled JavaScript, no jQuery) for layout, the navbar, toasts for the message pop-up, modals, and form styling, and **Tom Select** with its Bootstrap 5 theme for type-to-search pickers, and **Bootstrap Icons** for icons. Vendor pinned builds of each as static files so the app works without internet access. Render Django form fields with a shared Bootstrap-styled field template rather than adding a form-rendering package. Avoid adding a frontend framework without a concrete reason.
 - Format Python with Black and enforce it with a pre-commit hook. Keep configuration and dependency versions reproducible, and document the commands for contributors.
 - Use clear, straightforward code, Django's built-in forms and validation where appropriate, and tests for behavior. Keep secrets in environment variables and out of source control.
 - Do not use Django admin. Build the archive interface as ordinary application views and templates; no user login is required.
+- **Templates:** All pages extend a project-level `templates/base_page.html`, added to `TEMPLATES["DIRS"]`. It holds the document head and body, includes `templates/includes/navbar.html` and a message pop-up in `templates/includes/messages.html`, and provides `title`, `extra_head`, `content`, and `inline_js` blocks. Place `inline_js` at the end of the body so page scripts can keep their JavaScript beside the related markup and run after the page content exists. Put app templates in `archive/templates/archive/` and reusable partials, such as the picker widget, in `archive/templates/archive/includes/`.
+- **JavaScript and data:** Put shared behaviour in static files under `archive/static/archive/`, such as `js/base.js` for a `showMessage()` function and a fetch helper that sends Django's CSRF token, and `js/picker.js` for configuring Tom Select pickers, remote search, and inline creation. Use `inline_js` for page-specific code. Pass server data to JavaScript with Django's `json_script` filter or `data-` attributes rather than writing template variables into script text; keep `base.js` static rather than a rendered template. For example, `base_page.html` exposes pending Django messages with `json_script` for `base.js` to display, pages put endpoint URLs from `{% url %}` in `data-` attributes, and the fetch helper reads Django's CSRF token from the cookie or page. Show Django messages and JavaScript-triggered messages through the same pop-up.
 
 ## Phase 1: Django foundation and archive model
 
@@ -98,8 +106,14 @@ Use the fields below as the Phase 1 contract. Text lengths and non-destructive `
 
 ### 4. Archive interface and search
 
-- [ ] Build ordinary Django forms, views, URLs, and templates to create, edit, list, and view Items and People, including managing individual aliases. Provide a way to create or select DocumentTypes and Languages without Django admin.
-- [ ] Save an Item only after its required data and people selection validate; show useful errors and preserve submitted input. A valid Item may be saved before it has photos.
+Build the pages described in Phase 0 under **Interface** with ordinary Django forms, views, URLs, and templates, using vanilla JavaScript only where needed.
+
+- [x] **Base template and shared assets:** Configure the project template directory and static files, vendor pinned Cash, Bootstrap 5, Tom Select, and Bootstrap Icons builds, then create the base template, navbar, message pop-up, Bootstrap form field template, and `base.js` described in **Development and style**.
+- [ ] **Item page:** Create, view, and edit an Item on one page. View mode is read-only with an Edit button; create and edit modes show all Item fields. Include a placeholder photo section for Phase 3. After saving, show the Item in view mode.
+- [ ] **Pickers and inline creation:** Add Tom Select pickers for the primary person, associated people, languages, and document type, backed by small search endpoints; person search matches names and aliases. Add background create endpoints that save a new person (first and last name only), language, or document type immediately and add it to the picker. Before creating a person, show possible matches by name or alias in a Bootstrap modal and allow creating anyway. Validate these requests with Django forms, return errors to the page, and include Django's CSRF token.
+- [ ] Save an Item only after its required data and people selection validate; show useful errors and preserve submitted input, including picker selections. A valid Item may be saved before it has photos.
+- [ ] **People pages:** Add a people list/search page and a person page for editing names, adding, editing, and removing individual aliases, and listing items where the person is primary or associated.
+- [ ] **Home page:** Make the Item list/search the home page, with a prominent "New item" button. Do not add management pages for languages or document types yet.
 - [ ] Provide initial search across Item metadata and text, people and aliases, languages, and document types. Include date-range filters for both document and associated dates: match items whose derived bounds overlap the requested range, excluding unknown dates. Display dates at their entered precision.
 - [ ] Leave photo capture, file uploads, Drive access, and polished browsing enhancements to later phases.
 
