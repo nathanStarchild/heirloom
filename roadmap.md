@@ -74,8 +74,8 @@ The user will supply secrets through environment variables. Phase 1 needs:
 | `DJANGO_DEBUG` | Explicit local debug setting; document accepted boolean values. |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames or IP addresses the app may serve, including the laptop's LAN address when needed. |
 
-- [ ] Read these from the environment, validate their values, and fail clearly if the secret key is missing. Document a safe way to generate a secret key and example non-secret local values. Do not commit credentials or assume an environment file exists.
-- [ ] Google Drive credentials and folder configuration are not needed in Phase 1; determine and document their exact environment variables when selecting the Phase 2 integration rather than guessing them now.
+- [x] Read these from the environment, validate their values, and fail clearly if the secret key is missing. Document a safe way to generate a secret key and example non-secret local values. Do not commit credentials or assume an environment file exists.
+- [x] Google Drive credentials and folder configuration are not needed in Phase 1; determine and document their exact environment variables when selecting the Phase 2 integration rather than guessing them now.
 
 ### 3. Models and migrations
 

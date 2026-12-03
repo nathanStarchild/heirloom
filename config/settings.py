@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 
+from . import env
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -19,13 +21,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# Replaced with validated environment configuration in Phase 1, Step 2.
-SECRET_KEY = "temporary-local-development-key"
+SECRET_KEY = env.get_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = env.get_debug()
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = env.get_allowed_hosts()
 
 
 # Application definition

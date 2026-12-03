@@ -32,16 +32,29 @@ these are also ignored.
 
 ## Environment configuration
 
-Phase 1, Step 2 will configure the application to require these environment
-variables. Generate a local secret key with
-`python -c 'from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())'`;
-do not commit it.
+The application reads these environment variables at startup and refuses to
+start if a value is invalid. No environment file is assumed or committed.
 
 | Variable | Purpose |
 |---|---|
-| `DJANGO_SECRET_KEY` | Required Django secret key. |
-| `DJANGO_DEBUG` | Explicit local debug setting (`true` or `false`). |
-| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames or IP addresses, including the laptop's LAN address when needed. |
+| `DJANGO_SECRET_KEY` | Required Django secret key. Startup fails if it is missing or blank. |
+| `DJANGO_DEBUG` | Debug setting. Accepts `1`, `true`, `yes`, `on`, `0`, `false`, `no`, `off` (case-insensitive). Unset or empty means `false`; any other value is an error. |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames or IP addresses (no schemes, ports, or paths), including the laptop's LAN address when needed. A leading dot such as `.local` matches subdomains. With debug off, requests are rejected unless the host is listed. |
 
-No environment file is assumed or committed. Do not expose the development
-server beyond the trusted local network.
+Generate a local secret key and keep it out of source control:
+
+```bash
+export DJANGO_SECRET_KEY="$(python -c 'from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())')"
+```
+
+Example non-secret local values:
+
+```bash
+export DJANGO_DEBUG=true
+export DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,192.168.1.20
+```
+
+Google Drive settings are not needed yet; their variables will be documented
+when the Drive integration is added.
+
+Do not expose the development server beyond the trusted local network.
