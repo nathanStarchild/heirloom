@@ -1,0 +1,26 @@
+<div class="table-responsive">
+  <table class="table table-hover align-middle">
+    <thead>
+      <tr>
+        <th scope="col">Title</th>
+        <th scope="col">Type</th>
+        <th scope="col">Date</th>
+        <th scope="col">Associated date</th>
+        {% if show_people %}<th scope="col">People</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td><a href="{{ item.get_absolute_url }}">{{ item.title }}</a></td>
+        <td>{{ item.document_type.name|default:"" }}</td>
+        <td>{{ item.display_date }}</td>
+        <td>{{ item.display_associated_date }}</td>
+        {% if show_people %}
+        <td>{% if item.person %}<strong>{{ item.person }}</strong>{% if item.associated_people.all %}, {% endif %}{% endif %}{{ item.associated_people.all|join:", " }}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

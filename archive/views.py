@@ -1,17 +1,136 @@
 from django.contrib import messages
+from django.core.paginator import Paginator
+from django.db.models import Count
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .forms import ItemForm, NameForm, PersonQuickForm
-from .models import DocumentType, Item, Language, Person
+from .forms import (
+    AliasForm,
+    ItemForm,
+    ItemSearchForm,
+    NameForm,
+    PersonForm,
+    PersonQuickForm,
+)
+from .models import Alias, DocumentType, Item, Language, Person
 
 SEARCH_LIMIT = 20
 MATCH_LIMIT = 10
+PAGE_SIZE = 25
 
 
+def _paginate(request, queryset):
+    return Paginator(queryset, PAGE_SIZE).get_page(request.GET.get("page"))
+
+
+def _query_without_page(request):
+    params = request.GET.copy()
+    params.pop("page", None)
+    return params.urlencode()
+
+
+@require_GET
 def home(request):
-    return render(request, "archive/home.html")
+    """Item list with search; an invalid search shows its errors and no items."""
+    form = ItemSearchForm(request.GET)
+    items = Item.objects.select_related("person", "document_type").prefetch_related(
+        "associated_people", "languages"
+    )
+    if form.is_valid():
+        items = form.filter(items)
+    else:
+        items = items.none()
+    context = {
+        "form": form,
+        "page": _paginate(request, items),
+        "query": _query_without_page(request),
+        "searching": any(request.GET.get(k) for k in form.fields),
+    }
+    return render(request, "archive/home.html", context)
+
+
+@require_GET
+def person_list(request):
+    q = request.GET.get("q", "").strip()
+    people = Person.objects.search(q) if q else Person.objects.all()
+    people = (
+        people.prefetch_related("aliases")
+        .annotate(
+            primary_count=Count("items", distinct=True),
+            associated_count=Count("associated_items", distinct=True),
+        )
+        .order_by(*Person._meta.ordering)
+    )
+    context = {
+        "q": q,
+        "page": _paginate(request, people),
+        "query": _query_without_page(request),
+    }
+    return render(request, "archive/person_list.html", context)
+
+
+def _person_page(request, person, person_form=None, status=200):
+    context = {
+        "person": person,
+        "person_form": person_form or PersonForm(instance=person),
+        "alias_form": AliasForm(auto_id="new-alias-%s"),
+        "aliases": person.aliases.all(),
+        "primary_items": person.items.select_related("document_type"),
+        "associated_items": person.associated_items.select_related("document_type"),
+    }
+    return render(request, "archive/person.html", context, status=status)
+
+
+@require_http_methods(["GET", "POST"])
+def person_detail(request, pk):
+    person = get_object_or_404(Person, pk=pk)
+    if request.method == "POST":
+        form = PersonForm(request.POST, instance=person)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Person saved.")
+            return redirect(person)
+        return _person_page(request, person, person_form=form, status=400)
+    return _person_page(request, person)
+
+
+def _alias_error(request, person, form):
+    for errors in form.errors.values():
+        for error in errors:
+            messages.error(request, error)
+    return redirect(person)
+
+
+@require_POST
+def alias_add(request, pk):
+    person = get_object_or_404(Person, pk=pk)
+    form = AliasForm(request.POST)
+    if not form.is_valid():
+        return _alias_error(request, person, form)
+    form.instance.person = person
+    form.save()
+    messages.success(request, "Alias added.")
+    return redirect(person)
+
+
+@require_POST
+def alias_update(request, pk):
+    alias = get_object_or_404(Alias.objects.select_related("person"), pk=pk)
+    form = AliasForm(request.POST, instance=alias)
+    if not form.is_valid():
+        return _alias_error(request, alias.person, form)
+    form.save()
+    messages.success(request, "Alias saved.")
+    return redirect(alias.person)
+
+
+@require_POST
+def alias_delete(request, pk):
+    alias = get_object_or_404(Alias.objects.select_related("person"), pk=pk)
+    alias.delete()
+    messages.success(request, "Alias removed.")
+    return redirect(alias.person)
 
 
 def _item_page(request, form=None, item=None):

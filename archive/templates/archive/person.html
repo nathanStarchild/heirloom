@@ -1,0 +1,64 @@
+{% extends "base_page.html" %}
+
+{% block title %}{{ person }} · Heirloom{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'archive:person_list' %}">People</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ person }}</li>
+  </ol>
+</nav>
+<h1 class="h3 mb-4">{{ person }}</h1>
+
+<div class="row g-4">
+  <div class="col-lg-5">
+    <section class="card mb-4">
+      <h2 class="card-header fs-6">Name</h2>
+      <form method="post" action="{% url 'archive:person_detail' person.pk %}" class="card-body" novalidate>
+        {% csrf_token %}
+        {{ person_form.as_div }}
+        <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg" aria-hidden="true"></i> Save name</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2 class="card-header fs-6">Aliases</h2>
+      <ul class="list-group list-group-flush">
+        {% for alias in aliases %}
+        <li class="list-group-item">
+          <form method="post" action="{% url 'archive:alias_update' alias.pk %}" class="d-flex gap-2">
+            {% csrf_token %}
+            <input type="text" name="name" value="{{ alias.name }}" maxlength="100" required class="form-control" aria-label="Alias">
+            <button type="submit" class="btn btn-outline-primary" title="Save alias"><i class="bi bi-check-lg" aria-hidden="true"></i><span class="visually-hidden">Save alias {{ alias.name }}</span></button>
+            <button type="submit" formaction="{% url 'archive:alias_delete' alias.pk %}" formnovalidate class="btn btn-outline-danger" title="Remove alias"><i class="bi bi-trash" aria-hidden="true"></i><span class="visually-hidden">Remove alias {{ alias.name }}</span></button>
+          </form>
+        </li>
+        {% empty %}
+        <li class="list-group-item text-body-secondary">No aliases.</li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="{% url 'archive:alias_add' person.pk %}" class="card-footer d-flex gap-2">
+        {% csrf_token %}
+        <input type="text" name="name" maxlength="100" required class="form-control" placeholder="New alias or nickname" aria-label="New alias">
+        <button type="submit" class="btn btn-primary text-nowrap"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add</button>
+      </form>
+    </section>
+  </div>
+
+  <div class="col-lg-7">
+    <section class="mb-4">
+      <h2 class="h5">Items as primary person</h2>
+      {% if primary_items %}
+      {% include "archive/includes/item_table.html" with items=primary_items %}
+      {% else %}<p class="text-body-secondary">None.</p>{% endif %}
+    </section>
+    <section>
+      <h2 class="h5">Items as associated person</h2>
+      {% if associated_items %}
+      {% include "archive/includes/item_table.html" with items=associated_items %}
+      {% else %}<p class="text-body-secondary">None.</p>{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

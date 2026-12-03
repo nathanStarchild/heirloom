@@ -5,5 +5,46 @@
   <h1 class="h3 mb-0">Items</h1>
   <a class="btn btn-primary btn-lg" href="{% url 'archive:item_create' %}"><i class="bi bi-plus-lg" aria-hidden="true"></i> New item</a>
 </div>
-<p class="text-body-secondary">The item list and search will appear here.</p>
+
+<form method="get" action="{% url 'archive:home' %}" class="card card-body mb-4" novalidate>
+  <div class="row g-3">
+    <div class="col-12">{{ form.q.as_field_group }}</div>
+    <div class="col-md-6">{{ form.document_type.as_field_group }}</div>
+    <div class="col-md-6">{{ form.language.as_field_group }}</div>
+    <div class="col-lg-6">
+      <fieldset>
+        <legend class="form-label fs-6">Document date</legend>
+        <div class="row g-2">
+          <div class="col-sm-6">{{ form.date_from.as_field_group }}</div>
+          <div class="col-sm-6">{{ form.date_to.as_field_group }}</div>
+        </div>
+      </fieldset>
+    </div>
+    <div class="col-lg-6">
+      <fieldset>
+        <legend class="form-label fs-6">Associated date</legend>
+        <div class="row g-2">
+          <div class="col-sm-6">{{ form.associated_date_from.as_field_group }}</div>
+          <div class="col-sm-6">{{ form.associated_date_to.as_field_group }}</div>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-primary"><i class="bi bi-search" aria-hidden="true"></i> Search</button>
+    {% if searching %}<a class="btn btn-outline-secondary" href="{% url 'archive:home' %}">Clear</a>{% endif %}
+  </div>
+  <p class="form-text mb-0">Date ranges match items whose date overlaps the range; items with no date are left out.</p>
+</form>
+
+{% if page.object_list %}
+{% include "archive/includes/item_table.html" with items=page.object_list show_people=True %}
+{% include "archive/includes/pagination.html" %}
+{% elif form.errors %}
+<p class="text-body-secondary">Fix the search errors above to see items.</p>
+{% elif searching %}
+<p class="text-body-secondary">No items match this search.</p>
+{% else %}
+<p class="text-body-secondary">No items yet. Create the first one with “New item”.</p>
+{% endif %}
 {% endblock %}

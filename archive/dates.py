@@ -2,6 +2,7 @@
 
 import calendar
 import datetime
+import re
 
 from django.core.exceptions import ValidationError
 
@@ -33,6 +34,22 @@ def validate_partial_date(year, month, day):
         raise ValidationError(
             f"Day must be between 1 and {last_day} for {year}-{month:02d}."
         )
+
+
+_PARTIAL_DATE = re.compile(r"^(\d{1,4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$")
+
+
+def parse_partial_date(text):
+    """Parse YYYY, YYYY-MM or YYYY-MM-DD into (year, month, day) components.
+
+    Raises ValidationError for unrecognised text or an invalid calendar date.
+    """
+    match = _PARTIAL_DATE.match(text.strip())
+    if match is None:
+        raise ValidationError("Enter a date as YYYY, YYYY-MM or YYYY-MM-DD.")
+    parts = tuple(int(g) if g is not None else None for g in match.groups())
+    validate_partial_date(*parts)
+    return parts
 
 
 def date_bounds(year, month, day):

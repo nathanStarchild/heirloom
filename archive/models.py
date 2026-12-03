@@ -60,6 +60,9 @@ class Person(models.Model):
     def __str__(self):
         return f"{self.first_name} {self.last_name}".strip()
 
+    def get_absolute_url(self):
+        return reverse("archive:person_detail", args=[self.pk])
+
 
 class Alias(models.Model):
     person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="aliases")
@@ -101,6 +104,46 @@ class ItemQuerySet(models.QuerySet):
     data. bulk_create() computes bounds for each object. Bulk creation cannot
     check the many-to-many people selection; use Item.save_with_people().
     """
+
+    TEXT_SEARCH_LOOKUPS = (
+        "title",
+        "description",
+        "location",
+        "transcription",
+        "translation",
+        "notes",
+        "document_type__name",
+        "languages__name",
+        "person__first_name",
+        "person__last_name",
+        "person__aliases__name",
+        "associated_people__first_name",
+        "associated_people__last_name",
+        "associated_people__aliases__name",
+    )
+
+    def search(self, query):
+        """Items where every word of the query matches some text or person field."""
+        items = self
+        for term in query.split():
+            match = Q()
+            for lookup in self.TEXT_SEARCH_LOOKUPS:
+                match |= Q(**{f"{lookup}__icontains": term})
+            items = items.filter(match)
+        return items.distinct()
+
+    def date_overlaps(self, prefix, earliest=None, latest=None):
+        """Items whose `prefix` date bounds overlap the requested range.
+
+        Either end may be None for an open range. Items with an unknown date
+        are excluded whenever a bound is given.
+        """
+        items = self
+        if earliest is not None:
+            items = items.filter(**{f"{prefix}_latest__gte": earliest})
+        if latest is not None:
+            items = items.filter(**{f"{prefix}_earliest__lte": latest})
+        return items
 
     def update(self, **kwargs):
         blocked = DATE_FIELD_NAMES.intersection(kwargs)

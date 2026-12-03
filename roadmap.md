@@ -112,10 +112,10 @@ Build the pages described in Phase 0 under **Interface** with ordinary Django fo
 - [x] **Item page:** Create, view, and edit an Item on one page. View mode is read-only with an Edit button; create and edit modes show all Item fields. Include a placeholder photo section for Phase 3. After saving, show the Item in view mode.
 - [x] **Pickers and inline creation:** Add Tom Select pickers for the primary person, associated people, languages, and document type, backed by small search endpoints; person search matches names and aliases. Add background create endpoints that save a new person (first and last name only), language, or document type immediately and add it to the picker. Before creating a person, show possible matches by name or alias in a Bootstrap modal and allow creating anyway. Validate these requests with Django forms, return errors to the page, and include Django's CSRF token.
 - [x] Save an Item only after its required data and people selection validate; show useful errors and preserve submitted input, including picker selections. A valid Item may be saved before it has photos.
-- [ ] **People pages:** Add a people list/search page and a person page for editing names, adding, editing, and removing individual aliases, and listing items where the person is primary or associated.
-- [ ] **Home page:** Make the Item list/search the home page, with a prominent "New item" button. Do not add management pages for languages or document types yet.
-- [ ] Provide initial search across Item metadata and text, people and aliases, languages, and document types. Include date-range filters for both document and associated dates: match items whose derived bounds overlap the requested range, excluding unknown dates. Display dates at their entered precision.
-- [ ] Leave photo capture, file uploads, Drive access, and polished browsing enhancements to later phases.
+- [x] **People pages:** Add a people list/search page and a person page for editing names, adding, editing, and removing individual aliases, and listing items where the person is primary or associated.
+- [x] **Home page:** Make the Item list/search the home page, with a prominent "New item" button. Do not add management pages for languages or document types yet.
+- [x] Provide initial search across Item metadata and text, people and aliases, languages, and document types. Include date-range filters for both document and associated dates: match items whose derived bounds overlap the requested range, excluding unknown dates. Display dates at their entered precision.
+- [x] Leave photo capture, file uploads, Drive access, and polished browsing enhancements to later phases.
 
 ### 5. Verification
 

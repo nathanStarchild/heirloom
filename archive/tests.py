@@ -615,3 +615,160 @@ class PickerEndpointTests(TestCase):
                 self.assertEqual(
                     self.client.get(search, {"q": "xyz"}).json()["results"], []
                 )
+
+
+class ItemSearchTests(ItemTestCase):
+    def search(self, **params):
+        response = self.client.get(reverse("archive:home"), params)
+        self.assertEqual(response.status_code, 200)
+        return [item.title for item in response.context["page"].object_list]
+
+    def test_home_lists_items_and_new_button(self):
+        self.make_item(title="Birth certificate")
+        response = self.client.get(reverse("archive:home"))
+        self.assertContains(response, "Birth certificate")
+        self.assertContains(response, reverse("archive:item_create"))
+
+    def test_text_search_covers_metadata_people_and_aliases(self):
+        welsh = Language.objects.create(name="Welsh")
+        deed = DocumentType.objects.create(name="Deed")
+        self.anna.aliases.create(name="Annie")
+        a = self.make_item(title="Letter", transcription="Dear Mam", location="Cardiff")
+        a.languages.add(welsh)
+        Item(title="Land", document_type=deed).save_with_people([self.bob])
+        for query, expected in [
+            ("mam", ["Letter"]),
+            ("cardiff", ["Letter"]),
+            ("annie", ["Letter"]),
+            ("smith letter", ["Letter"]),
+            ("welsh", ["Letter"]),
+            ("deed", ["Land"]),
+            ("bob", ["Land"]),
+            ("smith bob", []),
+        ]:
+            with self.subTest(query=query):
+                self.assertEqual(self.search(q=query), expected)
+
+    def test_filters_do_not_duplicate_items(self):
+        item = self.make_item(title="Letter")
+        item.replace_associated_people([self.anna, self.bob])
+        self.assertEqual(self.search(q="a"), ["Letter"])
+
+    def test_date_range_overlap(self):
+        self.make_item(title="Unknown")
+        self.make_item(title="Year", date_year=1950)
+        self.make_item(title="Month", date_year=1950, date_month=2)
+        self.make_item(title="Leap", date_year=2000, date_month=2, date_day=29)
+        self.assertEqual(
+            self.search(date_from="1950-02", date_to="1950-02"), ["Month", "Year"]
+        )
+        self.assertEqual(self.search(date_from="1950-03-01", date_to="1999"), ["Year"])
+        self.assertEqual(self.search(date_from="2000-02-29"), ["Leap"])
+        self.assertEqual(self.search(date_to="1950-01-31"), ["Year"])
+        self.assertEqual(self.search(date_from="2000-03"), [])
+
+    def test_associated_date_range(self):
+        self.make_item(title="Copy", date_year=2000, associated_date_year=1900)
+        self.assertEqual(
+            self.search(associated_date_from="1899", associated_date_to="1900"),
+            ["Copy"],
+        )
+        self.assertEqual(self.search(associated_date_from="2000"), [])
+
+    def test_invalid_dates_show_errors(self):
+        self.make_item()
+        for params in [
+            {"date_from": "1950-02-30"},
+            {"date_from": "soon"},
+            {"date_from": "1960", "date_to": "1950"},
+        ]:
+            with self.subTest(params=params):
+                response = self.client.get(reverse("archive:home"), params)
+                self.assertTrue(response.context["form"].errors)
+                self.assertEqual(list(response.context["page"].object_list), [])
+
+    def test_select_filters(self):
+        welsh = Language.objects.create(name="Welsh")
+        deed = DocumentType.objects.create(name="Deed")
+        self.make_item(title="Plain")
+        self.make_item(title="Deed", document_type=deed).languages.add(welsh)
+        self.assertEqual(self.search(document_type=deed.pk), ["Deed"])
+        self.assertEqual(self.search(language=welsh.pk), ["Deed"])
+
+    def test_pagination(self):
+        for n in range(27):
+            self.make_item(title=f"Item {n:02d}")
+        response = self.client.get(reverse("archive:home"), {"q": "item", "page": 2})
+        self.assertEqual(len(response.context["page"].object_list), 2)
+        response = self.client.get(reverse("archive:home"), {"q": "item"})
+        self.assertContains(response, "q=item&amp;page=2")
+
+
+class PersonPageTests(ItemTestCase):
+    def test_list_and_search(self):
+        self.anna.aliases.create(name="Annie")
+        self.make_item(title="Letter")
+        response = self.client.get(reverse("archive:person_list"))
+        self.assertContains(response, "Anna Smith")
+        self.assertContains(response, "Bob")
+        response = self.client.get(reverse("archive:person_list"), {"q": "annie"})
+        people = list(response.context["page"].object_list)
+        self.assertEqual(people, [self.anna])
+        self.assertEqual(people[0].primary_count, 1)
+
+    def test_edit_names(self):
+        url = reverse("archive:person_detail", args=[self.bob.pk])
+        response = self.client.post(url, {"first_name": "Robert", "last_name": "Jones"})
+        self.assertRedirects(response, url)
+        self.bob.refresh_from_db()
+        self.assertEqual(str(self.bob), "Robert Jones")
+        response = self.client.post(url, {"first_name": "", "last_name": "X"})
+        self.assertEqual(response.status_code, 400)
+        self.bob.refresh_from_db()
+        self.assertEqual(self.bob.first_name, "Robert")
+
+    def test_alias_add_edit_remove(self):
+        page = reverse("archive:person_detail", args=[self.bob.pk])
+        response = self.client.post(
+            reverse("archive:alias_add", args=[self.bob.pk]), {"name": "Bobby"}
+        )
+        self.assertRedirects(response, page)
+        alias = self.bob.aliases.get()
+        self.assertContains(self.client.get(page), "Bobby")
+        self.client.post(
+            reverse("archive:alias_update", args=[alias.pk]), {"name": "Rob"}
+        )
+        alias.refresh_from_db()
+        self.assertEqual(alias.name, "Rob")
+        response = self.client.post(
+            reverse("archive:alias_update", args=[alias.pk]), {"name": " "}, follow=True
+        )
+        alias.refresh_from_db()
+        self.assertEqual(alias.name, "Rob")
+        self.assertContains(response, "This field is required.")
+        self.client.post(reverse("archive:alias_delete", args=[alias.pk]))
+        self.assertFalse(self.bob.aliases.exists())
+
+    def test_alias_changes_require_post(self):
+        alias = self.bob.aliases.create(name="Bobby")
+        for name in ["alias_update", "alias_delete"]:
+            response = self.client.get(reverse(f"archive:{name}", args=[alias.pk]))
+            self.assertEqual(response.status_code, 405)
+        self.assertEqual(
+            self.client.get(
+                reverse("archive:alias_add", args=[self.bob.pk])
+            ).status_code,
+            405,
+        )
+
+    def test_lists_primary_and_associated_items(self):
+        self.make_item(title="Mine", person=self.anna)
+        other = self.make_item(title="Theirs", person=self.bob)
+        other.replace_associated_people([self.anna])
+        response = self.client.get(
+            reverse("archive:person_detail", args=[self.anna.pk])
+        )
+        self.assertEqual([i.title for i in response.context["primary_items"]], ["Mine"])
+        self.assertEqual(
+            [i.title for i in response.context["associated_items"]], ["Theirs"]
+        )

@@ -2,7 +2,8 @@ from django import forms
 from django.db import transaction
 from django.urls import reverse
 
-from .models import Item, Person
+from .dates import date_bounds, parse_partial_date
+from .models import Alias, DocumentType, Item, Language, Person
 
 
 class PickerMixin:
@@ -160,3 +161,86 @@ class NameForm(forms.Form):
     """Inline creation of a language or document type."""
 
     name = forms.CharField(max_length=100)
+
+
+class PersonForm(forms.ModelForm):
+    class Meta:
+        model = Person
+        fields = ["first_name", "last_name"]
+        labels = {"first_name": "First name", "last_name": "Last name"}
+
+
+class AliasForm(forms.ModelForm):
+    class Meta:
+        model = Alias
+        fields = ["name"]
+
+
+class PartialDateRangeField(forms.CharField):
+    """A search bound entered as YYYY, YYYY-MM or YYYY-MM-DD.
+
+    Cleans to (earliest, latest) dates covering the entered precision, or None.
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault(
+            "widget",
+            forms.TextInput(attrs={"placeholder": "YYYY, YYYY-MM or YYYY-MM-DD"}),
+        )
+        super().__init__(**kwargs)
+
+    def clean(self, value):
+        value = super().clean(value)
+        if not value:
+            return None
+        try:
+            return date_bounds(*parse_partial_date(value))
+        except forms.ValidationError as error:
+            raise forms.ValidationError(error.messages[0]) from error
+
+
+class ItemSearchForm(forms.Form):
+    q = forms.CharField(
+        required=False,
+        label="Search",
+        widget=forms.TextInput(
+            attrs={"placeholder": "Words, names, aliases, places, transcriptions…"}
+        ),
+    )
+    document_type = forms.ModelChoiceField(
+        DocumentType.objects.all(), required=False, empty_label="Any"
+    )
+    language = forms.ModelChoiceField(
+        Language.objects.all(), required=False, empty_label="Any"
+    )
+    date_from = PartialDateRangeField(label="From")
+    date_to = PartialDateRangeField(label="To")
+    associated_date_from = PartialDateRangeField(label="From")
+    associated_date_to = PartialDateRangeField(label="To")
+
+    def clean(self):
+        cleaned_data = super().clean()
+        for prefix in ("date", "associated_date"):
+            start = cleaned_data.get(f"{prefix}_from")
+            end = cleaned_data.get(f"{prefix}_to")
+            if start and end and start[0] > end[1]:
+                self.add_error(f"{prefix}_to", "The end must not be before the start.")
+        return cleaned_data
+
+    def filter(self, items):
+        """Apply the cleaned search criteria to an Item queryset."""
+        data = self.cleaned_data
+        if data.get("q"):
+            items = items.search(data["q"])
+        if data.get("document_type"):
+            items = items.filter(document_type=data["document_type"])
+        if data.get("language"):
+            items = items.filter(languages=data["language"])
+        for prefix in ("date", "associated_date"):
+            start = data.get(f"{prefix}_from")
+            end = data.get(f"{prefix}_to")
+            items = items.date_overlaps(
+                prefix, start[0] if start else None, end[1] if end else None
+            )
+        return items.distinct()
