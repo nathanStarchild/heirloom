@@ -1,0 +1,26 @@
+<div class="modal fade" id="person-create-modal" tabindex="-1" aria-labelledby="person-create-title" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title fs-5" id="person-create-title">New person</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        {{ person_form.first_name.as_field_group }}
+        {{ person_form.last_name.as_field_group }}
+        <div class="person-matches d-none">
+          <div class="alert alert-warning" role="alert">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            This person may already exist. Use one of these people, or create a new person anyway.
+          </div>
+          <ul class="list-group person-match-list"></ul>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-warning person-create-anyway d-none">Create anyway</button>
+        <button type="submit" class="btn btn-primary person-create-submit">Create person</button>
+      </div>
+    </form>
+  </div>
+</div>

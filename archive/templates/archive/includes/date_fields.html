@@ -1,0 +1,9 @@
+<fieldset class="mb-3">
+  <legend class="form-label fs-6 mb-1">{{ legend }}</legend>
+  <div class="row g-2">
+    <div class="col-4 col-md-3">{{ year.as_field_group }}</div>
+    <div class="col-4 col-md-2">{{ month.as_field_group }}</div>
+    <div class="col-4 col-md-2">{{ day.as_field_group }}</div>
+  </div>
+  <div class="form-text mt-0">Leave blank if unknown. Enter a year, a year and month, or a full date.{% if help %} {{ help }}{% endif %}</div>
+</fieldset>

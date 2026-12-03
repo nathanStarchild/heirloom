@@ -1,0 +1,94 @@
+{% extends "base_page.html" %}
+{% load static %}
+
+{% block title %}{% if item %}{{ item.title }}{% else %}New item{% endif %} · Heirloom{% endblock %}
+
+{% block content %}
+{% if form %}
+<h1 class="h3 mb-4">{% if item %}Edit item{% else %}New item{% endif %}</h1>
+<form method="post" novalidate>
+  {% csrf_token %}
+  {% if form.non_field_errors %}
+  <div class="alert alert-danger" role="alert">
+    {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <div class="row g-4">
+    <div class="col-lg-8">
+      {{ form.title.as_field_group }}
+      {{ form.description.as_field_group }}
+      <div class="row g-3">
+        <div class="col-md-6">{{ form.document_type.as_field_group }}</div>
+        <div class="col-md-6">{{ form.languages.as_field_group }}</div>
+      </div>
+      {{ form.location.as_field_group }}
+      {% include "archive/includes/date_fields.html" with legend="Document date" year=form.date_year month=form.date_month day=form.date_day %}
+      {% include "archive/includes/date_fields.html" with legend="Associated date" year=form.associated_date_year month=form.associated_date_month day=form.associated_date_day help="For example, the date of the original behind a certified copy." %}
+      {{ form.transcription.as_field_group }}
+      {{ form.translation.as_field_group }}
+      {{ form.notes.as_field_group }}
+    </div>
+    <div class="col-lg-4">
+      <fieldset class="card">
+        <legend class="card-header fs-6 mb-0">People</legend>
+        <div class="card-body">
+          <p class="form-text mt-0">Choose a primary person, associated people, or both.</p>
+          {{ form.person.as_field_group }}
+          {{ form.associated_people.as_field_group }}
+        </div>
+      </fieldset>
+    </div>
+  </div>
+  <div class="d-flex gap-2 mt-3">
+    <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg" aria-hidden="true"></i> Save</button>
+    <a class="btn btn-outline-secondary" href="{% if item %}{{ item.get_absolute_url }}{% else %}{% url 'archive:home' %}{% endif %}">Cancel</a>
+  </div>
+</form>
+{% include "archive/includes/person_create_modal.html" %}
+{% else %}
+<div class="d-flex justify-content-between align-items-start gap-3 mb-4">
+  <h1 class="h3 mb-0">{{ item.title }}</h1>
+  <a class="btn btn-primary" href="{% url 'archive:item_edit' item.pk %}"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</a>
+</div>
+<div class="row g-4">
+  <div class="col-lg-8">
+    <dl class="row">
+      {% include "archive/includes/detail_row.html" with label="Description" value=item.description %}
+      {% include "archive/includes/detail_row.html" with label="Document type" value=item.document_type.name %}
+      {% include "archive/includes/detail_row.html" with label="Languages" value=item.languages.all|join:", " %}
+      {% include "archive/includes/detail_row.html" with label="Place of origin" value=item.location %}
+      {% include "archive/includes/detail_row.html" with label="Document date" value=item.display_date %}
+      {% include "archive/includes/detail_row.html" with label="Associated date" value=item.display_associated_date %}
+      {% include "archive/includes/detail_row.html" with label="Transcription" value=item.transcription %}
+      {% include "archive/includes/detail_row.html" with label="Translation" value=item.translation %}
+      {% include "archive/includes/detail_row.html" with label="Notes" value=item.notes %}
+    </dl>
+  </div>
+  <div class="col-lg-4">
+    <section class="card">
+      <h2 class="card-header fs-6">People</h2>
+      <dl class="card-body mb-0">
+        <dt>Primary person</dt>
+        <dd>{{ item.person|default:"None" }}</dd>
+        <dt>Associated people</dt>
+        <dd class="mb-0">{{ item.associated_people.all|join:", "|default:"None" }}</dd>
+      </dl>
+    </section>
+  </div>
+</div>
+{% endif %}
+
+<section class="card mt-4">
+  <h2 class="card-header fs-6"><i class="bi bi-camera" aria-hidden="true"></i> Photos</h2>
+  <div class="card-body text-body-secondary">
+    {% if item and not form %}Photo capture will be added in a later phase.{% else %}Save the item before adding photos.{% endif %}
+  </div>
+</section>
+{% endblock %}
+
+{% block inline_js %}
+{% if form %}
+<script src="{% static 'archive/js/picker.js' %}"></script>
+<script>initPickers();</script>
+{% endif %}
+{% endblock %}

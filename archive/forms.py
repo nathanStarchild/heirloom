@@ -1,0 +1,162 @@
+from django import forms
+from django.db import transaction
+from django.urls import reverse
+
+from .models import Item, Person
+
+
+class PickerMixin:
+    """A Tom Select picker that loads its choices from a search endpoint.
+
+    Only the selected options are rendered, so the page does not list every
+    record; choices are still validated against the field's queryset.
+    """
+
+    template_name = "archive/includes/picker.html"
+
+    def __init__(self, search_url, create_url, create_kind="name", attrs=None):
+        super().__init__(attrs)
+        self.search_url = search_url
+        self.create_url = create_url
+        self.create_kind = create_kind
+
+    def get_context(self, name, value, attrs):
+        context = super().get_context(name, value, attrs)
+        context["widget"]["attrs"].update(
+            {
+                "data-picker": True,
+                "data-search-url": reverse(self.search_url),
+                "data-create-url": reverse(self.create_url),
+                "data-create-kind": self.create_kind,
+            }
+        )
+        return context
+
+    def optgroups(self, name, value, attrs=None):
+        ids = list(dict.fromkeys(str(v) for v in value if v not in ("", None)))
+        valid_ids = [v for v in ids if v.isdigit()]
+        selected = {
+            str(obj.pk): obj for obj in self.choices.queryset.filter(pk__in=valid_ids)
+        }
+        options = []
+        if not self.allow_multiple_selected:
+            options.append(self.create_option(name, "", "", not selected, 0, attrs))
+        for pk in ids:
+            if pk in selected:
+                label = self.choices.field.label_from_instance(selected[pk])
+                options.append(
+                    self.create_option(name, pk, label, True, len(options), attrs)
+                )
+        return [(None, options, 0)]
+
+
+class PickerSelect(PickerMixin, forms.Select):
+    pass
+
+
+class PickerSelectMultiple(PickerMixin, forms.SelectMultiple):
+    pass
+
+
+def _date_widgets(prefix):
+    return {
+        f"{prefix}_year": forms.NumberInput(
+            attrs={"min": 1, "max": 9999, "placeholder": "YYYY"}
+        ),
+        f"{prefix}_month": forms.NumberInput(
+            attrs={"min": 1, "max": 12, "placeholder": "MM"}
+        ),
+        f"{prefix}_day": forms.NumberInput(
+            attrs={"min": 1, "max": 31, "placeholder": "DD"}
+        ),
+    }
+
+
+class ItemForm(forms.ModelForm):
+    class Meta:
+        model = Item
+        fields = [
+            "title",
+            "person",
+            "associated_people",
+            "date_year",
+            "date_month",
+            "date_day",
+            "associated_date_year",
+            "associated_date_month",
+            "associated_date_day",
+            "document_type",
+            "languages",
+            "location",
+            "description",
+            "transcription",
+            "translation",
+            "notes",
+        ]
+        labels = {
+            "person": "Primary person",
+            "associated_people": "Associated people",
+            "date_year": "Year",
+            "date_month": "Month",
+            "date_day": "Day",
+            "associated_date_year": "Year",
+            "associated_date_month": "Month",
+            "associated_date_day": "Day",
+            "location": "Place of origin",
+        }
+        widgets = {
+            "person": PickerSelect(
+                "archive:person_search", "archive:person_create", "person"
+            ),
+            "associated_people": PickerSelectMultiple(
+                "archive:person_search", "archive:person_create", "person"
+            ),
+            "document_type": PickerSelect(
+                "archive:document_type_search", "archive:document_type_create"
+            ),
+            "languages": PickerSelectMultiple(
+                "archive:language_search", "archive:language_create"
+            ),
+            **_date_widgets("date"),
+            **_date_widgets("associated_date"),
+            "description": forms.Textarea(attrs={"rows": 3}),
+            "transcription": forms.Textarea(attrs={"rows": 5}),
+            "translation": forms.Textarea(attrs={"rows": 5}),
+            "notes": forms.Textarea(attrs={"rows": 3}),
+        }
+
+    def clean(self):
+        cleaned_data = super().clean()
+        # Skip when either people field already failed its own validation.
+        if "person" in cleaned_data and "associated_people" in cleaned_data:
+            try:
+                Item.validate_people(
+                    cleaned_data["person"], cleaned_data["associated_people"]
+                )
+            except forms.ValidationError as error:
+                self.add_error(None, error)
+        return cleaned_data
+
+    def save(self):
+        """Save the item and its relationships together; always commits."""
+        item = super().save(commit=False)
+        with transaction.atomic():
+            item.save_with_people(self.cleaned_data["associated_people"])
+            item.languages.set(self.cleaned_data["languages"])
+        return item
+
+
+class PersonQuickForm(forms.ModelForm):
+    """Inline person creation from a picker: names only."""
+
+    confirm = forms.BooleanField(required=False, widget=forms.HiddenInput)
+
+    class Meta:
+        model = Person
+        fields = ["first_name", "last_name"]
+
+
+class NameForm(forms.Form):
+    """Inline creation of a language or document type."""
+
+    name = forms.CharField(max_length=100)
