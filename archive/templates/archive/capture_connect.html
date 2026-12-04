@@ -1,0 +1,17 @@
+{% extends "base_page.html" %}
+{% load static %}
+
+{% block title %}Connect phone · Heirloom{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-3">Connect phone</h1>
+<p class="text-body-secondary">
+  Connect the phone camera once, before you start. It stays connected while you move between items;
+  open an item and choose <strong>Take photo</strong> to capture its pages.
+</p>
+{% include "archive/includes/capture_panel.html" %}
+{% endblock %}
+
+{% block inline_js %}
+<script src="{% static 'archive/js/capture.js' %}"></script>
+{% endblock %}

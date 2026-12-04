@@ -91,7 +91,7 @@ libraries. Tests use an in-memory fake and a temporary staging directory.
 The laptop operator can photograph an Item with a phone camera. The phone shows
 a viewfinder only; it never receives Item details.
 
-1. On an Item page, choose **Connect phone** and scan the QR code on the phone.
+1. Choose **Connect phone** in the navbar (or in an Item's photo section) and scan the QR code on the phone. Do this once at the start; the session is not tied to an Item.
 2. Choose **Allow** on the laptop when the phone asks to join.
 3. Choose **Take photo**. The phone takes a full-resolution photo and sends it
    to the laptop, which shows it for review with its pixel size, file size and

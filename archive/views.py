@@ -185,6 +185,11 @@ def _item_page(request, form=None, item=None):
     return render(request, "archive/item.html", context)
 
 
+@require_GET
+def capture_connect(request):
+    return render(request, "archive/capture_connect.html")
+
+
 @require_http_methods(["GET", "POST"])
 def item_create(request):
     if request.method == "POST":

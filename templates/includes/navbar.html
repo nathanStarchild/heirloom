@@ -18,6 +18,9 @@
         <li class="nav-item">
           <a class="nav-link{% if url_name == 'attention' %} active{% endif %}" {% if url_name == 'attention' %}aria-current="page" {% endif %}href="{% url 'archive:attention' %}"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Needs attention{% if attention_count %} <span class="badge text-bg-danger">{{ attention_count }}<span class="visually-hidden"> problem{{ attention_count|pluralize }}</span></span>{% endif %}</a>
         </li>
+        <li class="nav-item">
+          <a class="nav-link{% if url_name == 'capture_connect' %} active{% endif %}" {% if url_name == 'capture_connect' %}aria-current="page" {% endif %}href="{% url 'archive:capture_connect' %}"><i class="bi bi-phone" aria-hidden="true"></i> Connect phone</a>
+        </li>
       </ul>
     </div>
   </div>

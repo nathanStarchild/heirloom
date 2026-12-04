@@ -82,60 +82,7 @@
   <h2 class="card-header fs-6"><i class="bi bi-camera" aria-hidden="true"></i> Photos</h2>
   <div class="card-body">
     {% if item and not form %}
-    <div id="capture-panel" class="border rounded p-3 mb-3"
-         data-item="{{ item.pk }}"
-         data-state-url="{% url 'archive:capture_session' %}"
-         data-start-url="{% url 'archive:capture_session_start' %}"
-         data-create-url="{% url 'archive:capture_create' item.pk %}">
-      <div class="d-flex flex-wrap align-items-center gap-2">
-        <i class="bi bi-phone" aria-hidden="true"></i>
-        <span class="fw-semibold">Phone camera</span>
-        <span id="cp-badge" class="badge text-bg-secondary">No phone connected</span>
-        <span id="cp-details" class="small text-body-secondary"></span>
-        <div class="ms-auto d-flex gap-2">
-          <button type="button" id="cp-start" class="btn btn-sm btn-outline-primary">Connect phone</button>
-          <button type="button" id="cp-end" class="btn btn-sm btn-outline-secondary d-none">End session</button>
-        </div>
-      </div>
-      <div id="cp-camera-error" class="small text-danger mt-2 d-none"></div>
-      <div id="cp-join" class="d-none mt-3">
-        <div class="d-flex flex-wrap gap-3 align-items-start">
-          <img id="cp-qr" alt="QR code to join from the phone" width="180" height="180" class="border rounded bg-white">
-          <div>
-            <p class="mb-1">Scan this code with the phone, or open:</p>
-            <p class="mb-2"><code id="cp-join-url" class="user-select-all text-break"></code></p>
-            <div id="cp-warning" class="alert alert-warning small d-none mb-0" role="alert">
-              This address only works on this laptop, so the phone cannot use it. Either open the app on the laptop at its LAN address (for example <code>http://192.168.1.20:8000</code>) instead of <code>localhost</code>, or set <code>HEIRLOOM_PHONE_BASE_URL</code> and restart the server.
-            </div>
-          </div>
-        </div>
-      </div>
-      <div id="cp-request" class="d-none mt-3">
-        <p class="mb-2">A phone wants to join: <span id="cp-user-agent" class="small text-body-secondary"></span></p>
-        <button type="button" id="cp-allow" class="btn btn-sm btn-success">Allow</button>
-        <button type="button" id="cp-deny" class="btn btn-sm btn-outline-danger">Deny</button>
-      </div>
-      <div id="cp-take-row" class="d-none mt-3">
-        <button type="button" id="cp-take" class="btn btn-primary" disabled><i class="bi bi-camera" aria-hidden="true"></i> Take photo</button>
-        <span id="cp-waiting" class="d-none text-body-secondary">Waiting for phone…</span>
-      </div>
-      <div id="cp-failed" class="alert alert-danger small d-none mt-3 mb-0" role="alert"></div>
-      <div id="cp-review" class="d-none mt-3">
-        <img id="cp-review-image" alt="Photo awaiting review" class="img-fluid rounded border mb-2" style="max-height: 28rem;">
-        <p id="cp-review-meta" class="small mb-1"></p>
-        <p id="cp-review-warning" class="small text-warning-emphasis d-none">This photo was grabbed from the camera preview, so it is lower quality. Check the phone's camera support before relying on it.</p>
-        <div class="row g-2 align-items-center">
-          <div class="col-sm">
-            <input type="text" id="cp-title" class="form-control" maxlength="200" placeholder="Photo title (optional)" aria-label="Photo title">
-          </div>
-          <div class="col-sm-auto d-flex gap-2">
-            <button type="button" id="cp-accept" class="btn btn-primary"><i class="bi bi-cloud-upload" aria-hidden="true"></i> Upload</button>
-            <button type="button" id="cp-retake" class="btn btn-outline-secondary">Retake</button>
-            <button type="button" id="cp-discard" class="btn btn-outline-danger">Discard</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    {% include "archive/includes/capture_panel.html" %}
     <form method="post" action="{% url 'archive:photo_stage' item.pk %}" enctype="multipart/form-data" class="row g-2 align-items-center mb-3">
       {% csrf_token %}
       <div class="col-sm">

@@ -631,3 +631,23 @@ class ItemPageCaptureTests(CaptureTestCase):
         self.assertNotContains(edit, 'id="capture-panel"')
         new = self.laptop.get(reverse("archive:item_create"))
         self.assertNotContains(new, 'id="capture-panel"')
+
+
+class ConnectPageTests(CaptureTestCase):
+    def test_connect_page_without_item_and_navbar_link(self):
+        response = self.laptop.get(reverse("archive:capture_connect"))
+        self.assertContains(response, 'id="capture-panel"')
+        self.assertContains(response, "capture.js")
+        self.assertNotContains(response, "data-item=")
+        self.assertNotContains(response, 'id="cp-take"')
+        self.assertContains(response, reverse("archive:capture_connect"))
+
+    def test_navbar_link_on_other_pages(self):
+        response = self.laptop.get(reverse("archive:home"))
+        self.assertContains(response, reverse("archive:capture_connect"))
+
+    def test_state_endpoint_works_without_item(self):
+        self.connect()
+        data = self.laptop.get(reverse("archive:capture_session")).json()
+        self.assertEqual(data["session"]["status"], "connected")
+        self.assertIsNone(data["capture"])
