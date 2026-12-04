@@ -697,13 +697,11 @@ class ItemSearchTests(ItemTestCase):
         self.assertEqual(self.search(date_to="1950-01-31"), ["Year"])
         self.assertEqual(self.search(date_from="2000-03"), [])
 
-    def test_associated_date_range(self):
+    def test_date_range_matches_associated_date(self):
         self.make_item(title="Copy", date_year=2000, associated_date_year=1900)
-        self.assertEqual(
-            self.search(associated_date_from="1899", associated_date_to="1900"),
-            ["Copy"],
-        )
-        self.assertEqual(self.search(associated_date_from="2000"), [])
+        self.assertEqual(self.search(date_from="1899", date_to="1900"), ["Copy"])
+        self.assertEqual(self.search(date_from="2000", date_to="2000"), ["Copy"])
+        self.assertEqual(self.search(date_from="1950", date_to="1960"), [])
 
     def test_invalid_dates_show_errors(self):
         self.make_item()

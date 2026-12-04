@@ -216,16 +216,13 @@ class ItemSearchForm(forms.Form):
     )
     date_from = PartialDateRangeField(label="From")
     date_to = PartialDateRangeField(label="To")
-    associated_date_from = PartialDateRangeField(label="From")
-    associated_date_to = PartialDateRangeField(label="To")
 
     def clean(self):
         cleaned_data = super().clean()
-        for prefix in ("date", "associated_date"):
-            start = cleaned_data.get(f"{prefix}_from")
-            end = cleaned_data.get(f"{prefix}_to")
-            if start and end and start[0] > end[1]:
-                self.add_error(f"{prefix}_to", "The end must not be before the start.")
+        start = cleaned_data.get("date_from")
+        end = cleaned_data.get("date_to")
+        if start and end and start[0] > end[1]:
+            self.add_error("date_to", "The end must not be before the start.")
         return cleaned_data
 
     def filter(self, items):
@@ -237,10 +234,9 @@ class ItemSearchForm(forms.Form):
             items = items.filter(document_type=data["document_type"])
         if data.get("language"):
             items = items.filter(languages=data["language"])
-        for prefix in ("date", "associated_date"):
-            start = data.get(f"{prefix}_from")
-            end = data.get(f"{prefix}_to")
-            items = items.date_overlaps(
-                prefix, start[0] if start else None, end[1] if end else None
-            )
+        start = data.get("date_from")
+        end = data.get("date_to")
+        items = items.date_overlaps(
+            start[0] if start else None, end[1] if end else None
+        )
         return items.distinct()

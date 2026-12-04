@@ -13,19 +13,10 @@
     <div class="col-md-6">{{ form.language.as_field_group }}</div>
     <div class="col-lg-6">
       <fieldset>
-        <legend class="form-label fs-6">Document date</legend>
+        <legend class="form-label fs-6">Date</legend>
         <div class="row g-2">
           <div class="col-sm-6">{{ form.date_from.as_field_group }}</div>
           <div class="col-sm-6">{{ form.date_to.as_field_group }}</div>
-        </div>
-      </fieldset>
-    </div>
-    <div class="col-lg-6">
-      <fieldset>
-        <legend class="form-label fs-6">Associated date</legend>
-        <div class="row g-2">
-          <div class="col-sm-6">{{ form.associated_date_from.as_field_group }}</div>
-          <div class="col-sm-6">{{ form.associated_date_to.as_field_group }}</div>
         </div>
       </fieldset>
     </div>
@@ -34,7 +25,7 @@
     <button type="submit" class="btn btn-primary"><i class="bi bi-search" aria-hidden="true"></i> Search</button>
     {% if searching %}<a class="btn btn-outline-secondary" href="{% url 'archive:home' %}">Clear</a>{% endif %}
   </div>
-  <p class="form-text mb-0">Date ranges match items whose date overlaps the range; items with no date are left out.</p>
+  <p class="form-text mb-0">The date range matches items whose document date or associated date overlaps it; items with no date are left out.</p>
 </form>
 
 {% if page.object_list %}

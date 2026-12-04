@@ -139,18 +139,23 @@ class ItemQuerySet(models.QuerySet):
             items = items.filter(match)
         return items.distinct()
 
-    def date_overlaps(self, prefix, earliest=None, latest=None):
-        """Items whose `prefix` date bounds overlap the requested range.
+    def date_overlaps(self, earliest=None, latest=None):
+        """Items whose date or associated date overlaps the requested range.
 
-        Either end may be None for an open range. Items with an unknown date
-        are excluded whenever a bound is given.
+        Either end may be None for an open range. Items with no date are
+        excluded whenever a bound is given.
         """
-        items = self
-        if earliest is not None:
-            items = items.filter(**{f"{prefix}_latest__gte": earliest})
-        if latest is not None:
-            items = items.filter(**{f"{prefix}_earliest__lte": latest})
-        return items
+        if earliest is None and latest is None:
+            return self
+        match = Q()
+        for prefix in DATE_PREFIXES:
+            part = Q()
+            if earliest is not None:
+                part &= Q(**{f"{prefix}_latest__gte": earliest})
+            if latest is not None:
+                part &= Q(**{f"{prefix}_earliest__lte": latest})
+            match |= part
+        return self.filter(match)
 
     def update(self, **kwargs):
         blocked = DATE_FIELD_NAMES.intersection(kwargs)
