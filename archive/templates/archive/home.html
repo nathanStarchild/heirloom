@@ -38,7 +38,7 @@
 </form>
 
 {% if page.object_list %}
-{% include "archive/includes/item_table.html" with items=page.object_list show_people=True %}
+{% include "archive/includes/item_table.html" with items=page.object_list show_people=True show_photos=True %}
 {% include "archive/includes/pagination.html" %}
 {% elif form.errors %}
 <p class="text-body-secondary">Fix the search errors above to see items.</p>

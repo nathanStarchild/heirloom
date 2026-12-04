@@ -7,6 +7,7 @@
         <th scope="col">Date</th>
         <th scope="col">Associated date</th>
         {% if show_people %}<th scope="col">People</th>{% endif %}
+        {% if show_photos %}<th scope="col" class="text-end">Photos</th>{% endif %}
       </tr>
     </thead>
     <tbody>
@@ -18,6 +19,12 @@
         <td>{{ item.display_associated_date }}</td>
         {% if show_people %}
         <td>{% if item.person %}<strong>{{ item.person }}</strong>{% if item.associated_people.all %}, {% endif %}{% endif %}{{ item.associated_people.all|join:", " }}</td>
+        {% endif %}
+        {% if show_photos %}
+        <td class="text-end text-nowrap">
+          {% if item.unfinished_photo_count or item.unreviewed_capture_count %}<a href="{{ item.get_absolute_url }}" class="text-warning-emphasis me-1" title="{% if item.unfinished_photo_count %}{{ item.unfinished_photo_count }} photo{{ item.unfinished_photo_count|pluralize }} not uploaded{% endif %}{% if item.unfinished_photo_count and item.unreviewed_capture_count %}; {% endif %}{% if item.unreviewed_capture_count %}a capture waiting for review{% endif %}"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><span class="visually-hidden">Needs attention</span></a>{% endif %}
+          {{ item.photo_count }}
+        </td>
         {% endif %}
       </tr>
       {% endfor %}

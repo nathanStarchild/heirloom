@@ -2,6 +2,8 @@
 
 A locally operated Django application for cataloguing family documents.
 
+Household members: start with the [operator guide](docs/operator-guide.md).
+
 ## Development setup
 
 The project targets Python 3.10 or later. From the repository root:
@@ -119,6 +121,47 @@ set `HEIRLOOM_PHONE_BASE_URL=http://192.168.1.20:8000`. If `ufw` is active,
 allow the port with `sudo ufw allow 8000/tcp`. The phone and laptop must be on
 the same Wi-Fi network, not a guest network with client isolation. A DHCP
 reservation on the router keeps the laptop's address stable.
+
+### Starting the app from a script
+
+`scripts/heirloom-start.sh` is the normal way to run the app on the LAN. It
+runs from any directory, activates `.venv`, forces `DJANGO_DEBUG=false` (debug
+pages would show settings and data to every device on the network), prints the
+laptop's addresses (warning about any missing from `DJANGO_ALLOWED_HOSTS`), saves
+a local database copy and migrates if migrations are pending, and runs
+`python manage.py runserver --insecure 0.0.0.0:8000`. `--insecure` makes the
+development server serve static files with debug off, which is acceptable on a
+trusted LAN. When the server stops (including Ctrl+C) it runs `upload_pending`
+and then `backup_database`, and prints whether each succeeded.
+
+The script reads the app's settings from the environment, so add them to the end
+of `.venv/bin/activate`. That file is Git-ignored, so the secrets stay out of the
+repository. Use placeholder values like these and fill in your own:
+
+```bash
+export DJANGO_SECRET_KEY="replace-with-a-long-random-value"
+export DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1,192.168.1.20"
+export GOOGLE_OAUTH_CLIENT_ID="replace-me"
+export GOOGLE_OAUTH_CLIENT_SECRET="replace-me"
+export GOOGLE_DRIVE_REFRESH_TOKEN="replace-me"
+export GOOGLE_DRIVE_FOLDER_ID="replace-me"
+# Optional: HEIRLOOM_PHONE_BASE_URL, HEIRLOOM_STAGING_DIR, HEIRLOOM_DATABASE_PATH
+```
+
+Recreating the virtual environment replaces `activate`, so these lines must be
+added again; keep a private copy somewhere safe. Optionally add matching
+`unset` lines inside the `deactivate` function. Do not add a separate env file.
+
+### Database backups
+
+`python manage.py backup_database` writes a consistent copy of the database
+(SQLite's backup API, safe while the app runs) to
+`backups/heirloom-db-YYYYMMDD-HHMMSS.sqlite3` under `HEIRLOOM_STAGING_DIR`,
+uploads it to a `Backups` folder inside `GOOGLE_DRIVE_FOLDER_ID` (created on
+first use), verifies the checksum and size, then deletes the local copy and
+prints the Drive link. On failure it keeps the local copy, prints its path and
+exits non-zero. Backups in Drive are never deleted or pruned. Use `--local-only`
+to write just the local copy, for example without Drive configured.
 
 ### Phone setup (Chrome flag)
 

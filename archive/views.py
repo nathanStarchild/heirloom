@@ -2,7 +2,7 @@ import logging
 
 from django.contrib import messages
 from django.core.paginator import Paginator
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import (
     FileResponse,
     Http404,
@@ -22,8 +22,8 @@ from .forms import (
     PersonForm,
     PersonQuickForm,
 )
-from .models import Alias, DocumentType, Item, Language, Person, Photo
-from .photos import PhotoStagingError, stage_photo, upload_photo
+from .models import Alias, Capture, DocumentType, Item, Language, Person, Photo
+from .photos import PhotoStagingError, pending_photos, stage_photo, upload_photo
 
 SEARCH_LIMIT = 20
 MATCH_LIMIT = 10
@@ -51,6 +51,17 @@ def home(request):
         items = form.filter(items)
     else:
         items = items.none()
+    items = items.annotate(
+        photo_count=Count("photos", distinct=True),
+        unfinished_photo_count=Count(
+            "photos", filter=~Q(photos__status=Photo.Status.UPLOADED), distinct=True
+        ),
+        unreviewed_capture_count=Count(
+            "captures",
+            filter=Q(captures__status=Capture.Status.RECEIVED),
+            distinct=True,
+        ),
+    ).order_by(*Item._meta.ordering)
     context = {
         "form": form,
         "page": _paginate(request, items),
@@ -58,6 +69,27 @@ def home(request):
         "searching": any(request.GET.get(k) for k in form.fields),
     }
     return render(request, "archive/home.html", context)
+
+
+@require_GET
+def attention(request):
+    """Photos that are not safely uploaded and captures awaiting review."""
+    groups = {}
+
+    def group(item):
+        return groups.setdefault(item.pk, {"item": item, "photos": [], "captures": []})
+
+    for photo in pending_photos().select_related("item"):
+        group(photo.item)["photos"].append(photo)
+    captures = Capture.objects.filter(status=Capture.Status.RECEIVED)
+    for capture in captures.select_related("item").order_by("requested_at"):
+        group(capture.item)["captures"].append(capture)
+    ordered = sorted(groups.values(), key=lambda g: (g["item"].title, g["item"].pk))
+    context = {
+        "groups": ordered,
+        "photo_count": sum(len(g["photos"]) for g in ordered),
+    }
+    return render(request, "archive/attention.html", context)
 
 
 @require_GET

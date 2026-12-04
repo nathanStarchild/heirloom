@@ -14,6 +14,11 @@
           <a class="nav-link{% if url_name == 'person_list' or url_name == 'person_detail' %} active{% endif %}" {% if url_name == 'person_list' %}aria-current="page" {% endif %}href="{% url 'archive:person_list' %}">People</a>
         </li>
       </ul>
+      <ul class="navbar-nav ms-auto">
+        <li class="nav-item">
+          <a class="nav-link{% if url_name == 'attention' %} active{% endif %}" {% if url_name == 'attention' %}aria-current="page" {% endif %}href="{% url 'archive:attention' %}"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Needs attention{% if attention_count %} <span class="badge text-bg-danger">{{ attention_count }}<span class="visually-hidden"> problem{{ attention_count|pluralize }}</span></span>{% endif %}</a>
+        </li>
+      </ul>
     </div>
   </div>
 </nav>

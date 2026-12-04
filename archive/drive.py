@@ -20,6 +20,12 @@ FILE_FIELDS = "id,name,mimeType,md5Checksum,size,trashed,parents"
 UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024
 
 
+def _quote(value):
+    """Quote a value for a Drive query string."""
+    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 class DriveNotConfigured(Exception):
     """Raised when the Google settings needed for Drive access are missing."""
 
@@ -64,19 +70,47 @@ class DriveClient:
                 return None
             raise
 
-    def create_folder(self, file_id, name, parent_id):
+    def create_folder(self, file_id, name, parent_id, app_properties=None):
         body = {
             "id": file_id,
             "name": name,
             "mimeType": FOLDER_MIME_TYPE,
             "parents": [parent_id],
         }
+        if app_properties:
+            body["appProperties"] = app_properties
         try:
             return self.service.files().create(body=body, fields=FILE_FIELDS).execute()
         except HttpError as error:
             if _is_http_status(error, 409):
                 return self.get_file(file_id)
             raise
+
+    def find_files(self, parent_id, app_properties):
+        """Return files in the folder carrying all the given appProperties.
+
+        With the drive.file scope this only sees files the app created.
+        """
+        clauses = [f"{_quote(parent_id)} in parents", "trashed = false"]
+        clauses += [
+            f"appProperties has {{ key={_quote(key)} and value={_quote(value)} }}"
+            for key, value in app_properties.items()
+        ]
+        files, page_token = [], None
+        while True:
+            response = (
+                self.service.files()
+                .list(
+                    q=" and ".join(clauses),
+                    fields="nextPageToken,files(id,name,md5Checksum,size)",
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+            files += response.get("files", [])
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                return files
 
     def upload_file(self, file_id, name, parent_id, path, mimetype, app_properties):
         """Upload a local file under a pre-generated ID; return id, md5 and size."""

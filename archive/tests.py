@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import json
 import re
+import sqlite3
 import tempfile
 from io import StringIO
 from pathlib import Path
@@ -12,8 +13,10 @@ from django.contrib import messages
 from django.contrib.messages.middleware import MessageMiddleware
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.contrib.staticfiles import finders
+from django.contrib.staticfiles.handlers import StaticFilesHandler
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.handlers.wsgi import WSGIHandler
 from django.core.management import CommandError, call_command
 from django.db import transaction
 from django.db.models import ProtectedError
@@ -24,16 +27,27 @@ from django.test import (
     RequestFactory,
     SimpleTestCase,
     TestCase,
+    TransactionTestCase,
     override_settings,
 )
 from django.urls import reverse
 from django.utils import timezone
 
-from . import drive
+from . import context_processors, drive
 from .dates import date_bounds, format_partial_date, validate_partial_date
 from .forms import ItemForm
 from . import photos
-from .models import NO_PERSON_MESSAGE, DocumentType, Item, Language, Person, Photo
+from .management.commands import backup_database
+from .models import (
+    NO_PERSON_MESSAGE,
+    Capture,
+    CaptureSession,
+    DocumentType,
+    Item,
+    Language,
+    Person,
+    Photo,
+)
 
 
 class DateBoundsTests(SimpleTestCase):
@@ -913,6 +927,35 @@ class DriveClientTests(SimpleTestCase):
         self.files.get.return_value.execute.return_value = {"id": "f"}
         self.assertEqual(self.client.create_folder("f", "Name", "root"), {"id": "f"})
 
+    def test_create_folder_with_app_properties(self):
+        self.files.create.return_value.execute.return_value = {"id": "f"}
+        self.client.create_folder("f", "Name", "root", {"role": "x"})
+        body = self.files.create.call_args.kwargs["body"]
+        self.assertEqual(body["appProperties"], {"role": "x"})
+
+    def test_find_files_builds_quoted_query(self):
+        self.files.list.return_value.execute.return_value = {"files": [{"id": "a"}]}
+        found = self.client.find_files("par'ent", {"role": "o'k\\"})
+        self.assertEqual(found, [{"id": "a"}])
+        kwargs = self.files.list.call_args.kwargs
+        self.assertEqual(
+            kwargs["q"],
+            "'par\\'ent' in parents and trashed = false and "
+            "appProperties has { key='role' and value='o\\'k\\\\' }",
+        )
+        self.assertEqual(
+            kwargs["fields"], "nextPageToken,files(id,name,md5Checksum,size)"
+        )
+
+    def test_find_files_follows_pages(self):
+        self.files.list.return_value.execute.side_effect = [
+            {"files": [{"id": "a"}], "nextPageToken": "next"},
+            {"files": [{"id": "b"}]},
+        ]
+        self.assertEqual(
+            [f["id"] for f in self.client.find_files("p", {"k": "v"})], ["a", "b"]
+        )
+
     def upload(self, path):
         return self.client.upload_file(
             "f", "a.jpg", "parent", path, "image/jpeg", {"photo": "1"}
@@ -1070,15 +1113,25 @@ class FakeDriveClient:
     def get_file(self, file_id):
         return self.files.get(file_id)
 
-    def create_folder(self, file_id, name, parent_id):
+    def create_folder(self, file_id, name, parent_id, app_properties=None):
         self.files[file_id] = {
             "id": file_id,
             "name": name,
             "mimeType": drive.FOLDER_MIME_TYPE,
             "parents": [parent_id],
             "trashed": False,
+            "appProperties": app_properties or {},
         }
         return self.files[file_id]
+
+    def find_files(self, parent_id, app_properties):
+        return [
+            f
+            for f in self.files.values()
+            if parent_id in f["parents"]
+            and not f["trashed"]
+            and app_properties.items() <= f.get("appProperties", {}).items()
+        ]
 
     def upload_file(self, file_id, name, parent_id, path, mimetype, app_properties):
         if self.fail_upload:
@@ -1466,3 +1519,191 @@ class UploadPendingCommandTests(PhotoTestCase):
             call_command("upload_pending", stdout=out, stderr=err)
         self.assertIn("0 uploaded, 1 failed", out.getvalue())
         self.assertIn("not configured", err.getvalue())
+
+
+class BackupDatabaseTests(TransactionTestCase):
+    # SQLite cannot back up a database held inside TestCase's open transaction.
+    def setUp(self):
+        staging = tempfile.TemporaryDirectory()
+        self.addCleanup(staging.cleanup)
+        self.staging = Path(staging.name)
+        overrides = override_settings(
+            HEIRLOOM_STAGING_DIR=self.staging, GOOGLE_DRIVE=DRIVE_SETTINGS
+        )
+        overrides.enable()
+        self.addCleanup(overrides.disable)
+        self.client = FakeDriveClient()
+        self.item = Item(
+            title="Letter", person=Person.objects.create(first_name="Anna")
+        )
+        self.item.save_with_people()
+
+    def run_backup(self, *args):
+        out = StringIO()
+        with mock.patch.object(backup_database, "get_drive_client") as get_client:
+            get_client.return_value = self.client
+            call_command("backup_database", *args, stdout=out)
+        return out.getvalue()
+
+    def local_backups(self):
+        folder = self.staging / "backups"
+        return sorted(folder.iterdir()) if folder.exists() else []
+
+    def drive_backups(self):
+        return [
+            f
+            for f in self.client.files.values()
+            if f.get("appProperties") == backup_database.FILE_PROPERTIES
+        ]
+
+    def test_upload_deletes_local_copy_and_reports_link(self):
+        output = self.run_backup()
+        self.assertEqual(self.local_backups(), [])
+        [uploaded] = self.drive_backups()
+        self.assertRegex(uploaded["name"], r"^heirloom-db-\d{8}-\d{6}\.sqlite3$")
+        self.assertIn(uploaded["name"], output)
+        self.assertIn("drive.google.com/file/d/", output)
+
+    def test_backups_folder_is_reused(self):
+        self.run_backup()
+        self.run_backup()
+        folders = [
+            f
+            for f in self.client.files.values()
+            if f.get("appProperties") == backup_database.FOLDER_PROPERTIES
+        ]
+        self.assertEqual(len(folders), 1)
+        self.assertEqual(folders[0]["parents"], ["root"])
+        self.assertEqual(len(self.drive_backups()), 2)
+        self.assertTrue(
+            all(f["parents"] == [folders[0]["id"]] for f in self.drive_backups())
+        )
+
+    def test_failure_keeps_local_copy_and_exits_non_zero(self):
+        self.client.fail_upload = OSError("down")
+        with self.assertRaises(CommandError) as raised:
+            self.run_backup()
+        [kept] = self.local_backups()
+        self.assertIn(str(kept), str(raised.exception))
+        self.assertIn("Could not reach Google Drive", str(raised.exception))
+        self.assertEqual(self.drive_backups(), [])
+
+    def test_mismatch_keeps_local_copy(self):
+        self.client.corrupt = True
+        with self.assertRaisesMessage(CommandError, "does not match"):
+            self.run_backup()
+        self.assertEqual(len(self.local_backups()), 1)
+
+    def test_not_configured_keeps_local_copy(self):
+        with override_settings(GOOGLE_DRIVE=dict.fromkeys(DRIVE_SETTINGS, "")):
+            with self.assertRaisesMessage(CommandError, "not configured"):
+                self.run_backup()
+        self.assertEqual(len(self.local_backups()), 1)
+
+    def test_local_only_copy_is_a_valid_database(self):
+        output = self.run_backup("--local-only")
+        self.assertEqual(self.drive_backups(), [])
+        [path] = self.local_backups()
+        self.assertIn(str(path), output)
+        copy = sqlite3.connect(path)
+        self.addCleanup(copy.close)
+        titles = [r[0] for r in copy.execute("select title from archive_item")]
+        self.assertEqual(titles, [self.item.title])
+
+
+class NeedsAttentionTests(PhotoTestCase):
+    def make_received_capture(self, item):
+        session = CaptureSession.objects.create(status=CaptureSession.Status.CONNECTED)
+        return Capture.objects.create(
+            session=session, item=item, status=Capture.Status.RECEIVED
+        )
+
+    def test_home_annotations(self):
+        clean = self.make_item(title="Clean")
+        photos.upload_photo(self.stage(clean), self.client)
+        self.stage(self.item)
+        self.stage(self.item)
+        self.make_received_capture(self.item)
+        with self.assertNumQueries(8):
+            response = Client().get(reverse("archive:home"))
+        by_title = {i.title: i for i in response.context["page"].object_list}
+        self.assertEqual(by_title["Clean"].photo_count, 1)
+        self.assertEqual(by_title["Clean"].unfinished_photo_count, 0)
+        self.assertEqual(by_title["Clean"].unreviewed_capture_count, 0)
+        self.assertEqual(by_title["Letter"].photo_count, 2)
+        self.assertEqual(by_title["Letter"].unfinished_photo_count, 2)
+        self.assertEqual(by_title["Letter"].unreviewed_capture_count, 1)
+        self.assertContains(response, "bi-exclamation-triangle-fill", count=1)
+
+    def test_home_annotations_with_search_joins(self):
+        self.stage(self.item)
+        response = Client().get(reverse("archive:home"), {"q": "Anna"})
+        [item] = response.context["page"].object_list
+        self.assertEqual(item.photo_count, 1)
+
+    def test_page_lists_problems_grouped_by_item(self):
+        failed = self.stage(self.item)
+        Photo.objects.filter(pk=failed.pk).update(
+            status=Photo.Status.FAILED, upload_error="Drive said no"
+        )
+        stale = self.stage(self.item)
+        old = timezone.now() - datetime.timedelta(
+            minutes=photos.STALE_UPLOAD_MINUTES + 1
+        )
+        Photo.objects.filter(pk=stale.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=old
+        )
+        fresh = self.stage(self.item)
+        Photo.objects.filter(pk=fresh.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=timezone.now()
+        )
+        done = self.stage(self.item)
+        photos.upload_photo(done, self.client)
+        other = self.make_item(title="Other")
+        self.make_received_capture(other)
+
+        response = Client().get(reverse("archive:attention"))
+        self.assertEqual(response.status_code, 200)
+        groups = response.context["groups"]
+        self.assertEqual([g["item"] for g in groups], [self.item, other])
+        letter = next(g for g in groups if g["item"] == self.item)
+        self.assertEqual({p.pk for p in letter["photos"]}, {failed.pk, stale.pk})
+        self.assertEqual(
+            [len(g["captures"]) for g in groups if g["item"] == other], [1]
+        )
+        self.assertContains(response, "Drive said no")
+        self.assertContains(response, "Retry all uploads")
+        self.assertContains(response, self.item.get_absolute_url())
+
+    def test_empty_page(self):
+        response = Client().get(reverse("archive:attention"))
+        self.assertContains(response, "Everything is uploaded and reviewed")
+        self.assertNotContains(response, "Retry all uploads")
+
+    def test_navbar_badge_counts_photos_and_captures(self):
+        response = Client().get(reverse("archive:home"))
+        self.assertEqual(response.context["attention_count"], 0)
+        self.assertNotContains(response, "badge text-bg-danger")
+        self.stage(self.item)
+        self.make_received_capture(self.item)
+        with self.assertNumQueries(8):
+            response = Client().get(reverse("archive:home"))
+        self.assertEqual(response.context["attention_count"], 2)
+        self.assertContains(response, "badge text-bg-danger")
+
+    def test_context_processor_uses_two_queries(self):
+        with self.assertNumQueries(2):
+            self.assertEqual(
+                context_processors.attention(RequestFactory().get("/")),
+                {"attention_count": 0},
+            )
+
+
+class StaticServingTests(SimpleTestCase):
+    @override_settings(DEBUG=False)
+    def test_vendored_asset_served_with_debug_off(self):
+        handler = StaticFilesHandler(WSGIHandler())
+        request = RequestFactory().get(static("archive/vendor/cash-8.1.5/cash.min.js"))
+        response = handler.get_response(request)
+        self.assertEqual(response.status_code, 200)
+        response.close()

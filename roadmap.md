@@ -47,7 +47,7 @@ Record answers and rationale here before implementation; update the later phases
 - [x] **Drive layout:** Create one subfolder per Item inside the archive root and give files descriptive names. The app references files and folders by permanent Drive ID, never by path, so a later layout change is a one-off move command and does not break references.
 - [x] **Credentials:** Supply tokens, API keys, and other application credentials via environment variables, not the repository. Handling exceptional cases such as revoked access is not a project priority beyond a clear error and re-running the setup command.
 - [x] **Failed uploads:** Stage captures locally until Drive confirms upload. Show pending, failed, and uploaded states, retain failed captures, and provide a way to retry; do not report an upload as successful before confirmation. After Drive confirms an upload and its checksum, delete the local staged copy; the app then shows photos fetched from Drive.
-- [x] **Backups and restores:** Out of scope for now. Local staging supports upload recovery but is not a backup.
+- [x] **Backups and restores:** Back up the SQLite database, which holds all metadata, to a `Backups` subfolder of the Drive archive. Phase 4 adds a backup command that the start script runs when the server stops, plus documented manual restore. Photo originals already live in Drive. Local staging supports upload recovery but is not a backup. Automated restore, backup pruning, and off-Drive copies are out of scope.
 
 ### Hosting and access
 
@@ -377,13 +377,90 @@ All laptop endpoints return JSON except the QR code and image file endpoints. Th
 
 ## Phase 4: Browse, refine, and deploy
 
-- [ ] Complete the agreed browsing, filtering, search, person/alias lookup, and text editing workflows.
-- [ ] Document running the app on Ubuntu over the LAN, including persistent database and staging storage, Drive configuration, HTTPS trust on the phone, startup, and shutdown. Defer Windows, Docker, and Raspberry Pi deployment.
-- [ ] Document the operator workflow, configuration, troubleshooting, and access boundaries in plain language.
-- [ ] **[User]** Run an end-to-end rehearsal on the target network with representative non-sensitive documents; verify photo legibility, ordering, metadata, Drive access, and upload retry. Report issues for an agent to fix.
-- [ ] Address usability or reliability issues found in the rehearsal before digitising irreplaceable material.
+Implement the steps below in order, skipping **[User]** tasks. Phases 1 to 3 already delivered:
 
-**Exit:** The household can start the app, capture and retrieve a document, and retry a failed upload using the documented procedure.
+- search, filters, pagination, and person and alias lookup;
+- Item and Person editing;
+- Drive setup, phone setup, and LAN running instructions in the README.
+
+This phase covers what remains: protecting the metadata, an easy and safe start and stop, an app-wide view of problems, and plain-language documentation for the household.
+
+- [x] Complete the agreed browsing, filtering, search, person/alias lookup, and text editing workflows (done in Phase 1).
+- [x] Document running on the LAN, Drive configuration, and the phone's secure context (done in Phases 2 and 3 in the README).
+
+### 1. Database backup to Drive
+
+- [x] Extend `DriveClient` in `archive/drive.py`:
+  - add an optional `app_properties` argument to `create_folder`;
+  - add `find_files(parent_id, app_properties)` using `files().list` with `q` built from `'<parent>' in parents and trashed = false` plus one `appProperties has { key='…' and value='…' }` clause per property, and `fields="files(id,name,md5Checksum,size)"`. With the `drive.file` scope, this only sees files the app created. Quote IDs and values safely.
+- [x] Update `FakeDriveClient` in the tests to match.
+- [x] Add `python manage.py backup_database`:
+  1. Write a consistent copy with Python's `sqlite3` `Connection.backup()` (not a file copy, which can catch a half-written database) to `backups/heirloom-db-YYYYMMDD-HHMMSS.sqlite3` under `HEIRLOOM_STAGING_DIR`.
+  2. Find the `Backups` folder inside `GOOGLE_DRIVE_FOLDER_ID` by `appProperties` `{"heirloom_role": "db_backups"}`, creating it with those properties if missing.
+  3. Upload with `{"heirloom_role": "db_backup"}` and verify the MD5 and size, as Phase 2 does for photos.
+  4. On success, delete the local copy and print the Drive file name and link. On failure, keep the local copy, print its path and a plain-language error, and exit non-zero.
+  5. Never delete or prune backups in Drive.
+  6. Accept `--local-only` to just write the local copy, for use without Drive configuration.
+- [x] Add tests with the fake client: a successful upload deletes the local copy; a failure keeps it and exits non-zero; the Backups folder is reused rather than recreated; and the copy opens as a valid SQLite database containing existing rows.
+
+### 2. Start script and safe settings
+
+- [x] Running with `DJANGO_DEBUG=true` on the LAN shows detailed error pages, including settings and data, to any device on the network. With debug off, `runserver` stops serving static files. Use `python manage.py runserver --insecure 0.0.0.0:8000` with `DJANGO_DEBUG=false`. `--insecure` only makes the development server serve static files, which is acceptable on the trusted LAN. Confirm `django.contrib.staticfiles` is installed and add a test that a vendored asset is served in this mode, if practical.
+- [x] Add an executable `scripts/heirloom-start.sh` (Bash, `set -euo pipefail`). The project convention is to activate the virtual environment with `source .venv/bin/activate`, and the user exports the app's environment variables in that `activate` file. The script must:
+  1. Run from the repository root regardless of the caller's directory.
+  2. `source .venv/bin/activate`. If it is missing, explain how to create the virtual environment and exit.
+  3. If `DJANGO_SECRET_KEY` is still unset, explain that the variables belong in `.venv/bin/activate`, link to the README, and exit.
+  4. Use plain `python` from the activated environment, not `.venv/bin/python`.
+  5. Force `DJANGO_DEBUG=false` for this run.
+  6. Print the laptop's LAN addresses from `hostname -I` as `http://<ip>:8000` and warn about any address missing from `DJANGO_ALLOWED_HOSTS`.
+  7. If `python manage.py migrate --check` reports unapplied migrations, run `backup_database --local-only` and then `migrate`.
+  8. Start `python manage.py runserver --insecure 0.0.0.0:8000` in the foreground.
+  9. When it exits, including on Ctrl+C (use a `trap`), run `upload_pending` and then `backup_database`, and print whether each succeeded. Do not use `exec`, so the trap still runs.
+- [x] In the README, document adding the `export` lines for every variable to the end of `.venv/bin/activate`, with placeholder values only. `.venv` is Git-ignored, so the secrets stay out of the repository. Note that recreating the virtual environment replaces `activate`, so the lines must be re-added; keep a private copy. Optionally, add matching `unset` lines inside the `deactivate` function. Do not add a separate env file or example env file.
+- [x] Check the script with `bash -n` and, if available, `shellcheck`.
+
+### 3. Problems at a glance
+
+- [x] On the home Item list, add a photo count column and a warning icon (Bootstrap Icons) when the Item has photos that are not uploaded or an unreviewed capture. Use queryset annotations, not per-row queries.
+- [x] Add a **Needs attention** page (`GET /attention/`) listing, grouped by Item with links:
+  - photos that are pending, failed (with the error), or stale while uploading;
+  - captures received but not reviewed.
+
+  It also has a **Retry all uploads** button that calls the existing upload endpoint one photo at a time and updates each row.
+- [x] Add a navbar link with a count badge, provided by a small context processor that makes two cheap count queries. Hide the badge when the count is zero.
+- [x] Add tests for the annotations, the page contents, and the context processor count.
+
+### 4. Plain-language documentation
+
+- [x] Write `docs/operator-guide.md` for non-technical household members and link it from the top of the README. Use short numbered steps and no jargon. Sections:
+  1. **One-time setup:** laptop and Google setup, pointing to the README; adding the variables to `.venv/bin/activate`; and the phone Chrome flag.
+  2. **Starting the app:** run `scripts/heirloom-start.sh` and open the printed address.
+  3. **Adding an item and its people.**
+  4. **Connecting the phone and photographing pages:** Allow or Deny, then Take photo, Upload, Retake, or Discard, keeping pages in order.
+  5. **Checking that everything uploaded:** status badges and the Needs attention page.
+  6. **Stopping the app:** Ctrl+C, after which the automatic upload and backup run; check that it reports success.
+  7. **At a new location:** new IP address, allowed hosts, and the phone flag.
+  8. **Who can see what:** anyone on the Wi-Fi can open the app; never run it on public or guest Wi-Fi; Drive sharing is managed in Drive.
+  9. **Restoring from a backup:** stop the app, download the latest file from Drive's `Backups` folder, replace the file at `HEIRLOOM_DATABASE_PATH` (default `db.sqlite3`) after keeping the old one, run `migrate`, and start again.
+- [x] Include a troubleshooting table, symptom then fix, covering:
+  - the phone can't open the page (same Wi-Fi, firewall, allowed hosts, IP changed);
+  - the phone says "treat as secure" (the flag);
+  - camera blocked (Chrome site permission);
+  - the phone shows "disconnected" (start a new session; keep the screen on);
+  - an upload failed (Retry, Needs attention, `upload_pending`);
+  - a Google sign-in error (the Drive owner re-runs `drive_authorize --folder-id <existing id>`);
+  - the page looks unstyled (use the start script, which serves static files);
+  - "database is locked" (wait, then retry).
+
+### 5. Verification and rehearsal
+
+- [x] Run `manage.py check`, the targeted tests, and the Black pre-commit hook.
+- [ ] **[User]** Add the environment variable exports to `.venv/bin/activate` (and keep a private copy), start the app with the script, stop it with Ctrl+C, and confirm a backup appears in Drive's `Backups` folder.
+- [ ] **[User]** Using the dev profile, follow the guide's restore steps once with a downloaded backup and confirm the data is intact.
+- [ ] **[User]** Run an end-to-end rehearsal on the target network with representative non-sensitive documents, following only `docs/operator-guide.md`. Verify photo legibility, ordering, metadata, Drive access, upload retry, and the Needs attention page. Note anything confusing in the guide, and report issues for an agent to fix.
+- [ ] Address usability or reliability issues and guide corrections from the rehearsal before digitising irreplaceable material.
+
+**Exit:** Using only the operator guide, the household can start the app, capture and retrieve a document, retry a failed upload, and stop the app with a verified database backup in Drive.
 
 ## Possible later enhancements
 
