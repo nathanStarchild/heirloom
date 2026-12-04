@@ -1,8 +1,9 @@
 {% load static archive_ui %}<!doctype html>
-<html lang="en">
+<html lang="en" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}Heirloom{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'archive/vendor/bootstrap-5.3.9/css/bootstrap.min.css' %}">
