@@ -46,7 +46,8 @@ Someone comfortable with computers does this once.
    you do not recognise it.
 4. Lay the first page flat and click **Take photo**. The photo appears on the
    laptop.
-5. Check the photo, then choose:
+5. Check the photo. If it is sideways or upside down, use the rotate buttons
+   beside the photo details; rotating does not reduce quality. Then choose:
    - **Upload** to keep it;
    - **Retake** to take it again;
    - **Discard** to throw it away.

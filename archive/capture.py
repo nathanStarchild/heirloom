@@ -16,11 +16,13 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.core.files import File
 from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
 
 from .models import Capture, CaptureSession, capture_file_name
 from .photos import _extension, stage_photo
+from .rotation import RotationError, rotate_file
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +232,13 @@ def _staging_path(name):
     return Path(settings.HEIRLOOM_STAGING_DIR) / name
 
 
+def staged_file_version(capture):
+    """Changes whenever the capture's staged file is rewritten."""
+    # Rotation replaces the file, so the inode changes even within one mtime tick.
+    stat = _staging_path(capture.file.name).stat()
+    return f"{stat.st_ino}-{stat.st_mtime_ns}"
+
+
 def delete_capture_file(capture):
     """Remove the capture's image from staging and clear the field."""
     name = Capture.objects.filter(pk=capture.pk).values_list("file", flat=True).first()
@@ -320,6 +329,29 @@ def accept(capture, title=""):
             raise
         transaction.on_commit(lambda: delete_capture_file(capture))
     return photo
+
+
+def rotate(capture, clockwise=True):
+    """Turn a received capture a quarter turn before it is accepted."""
+    # The transaction holds SQLite's write lock, so accept, discard and other
+    # rotations cannot run against the file at the same time.
+    with transaction.atomic():
+        changed = Capture.objects.filter(
+            pk=capture.pk, status=Capture.Status.RECEIVED
+        ).update(width=F("height"), height=F("width"))
+        if not changed:
+            raise CaptureError("This photo is not waiting for review.")
+        capture.refresh_from_db()
+        path = _staging_path(capture.file.name) if capture.file else None
+        if path is None or not path.is_file():
+            raise CaptureError("The received photo file is missing.")
+        try:
+            rotate_file(path, capture.content_type, clockwise=clockwise)
+        except RotationError as error:
+            raise CaptureError(str(error)) from error
+        capture.size = path.stat().st_size
+        Capture.objects.filter(pk=capture.pk).update(size=capture.size)
+    return capture
 
 
 def discard(capture):

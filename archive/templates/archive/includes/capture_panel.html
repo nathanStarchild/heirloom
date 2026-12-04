@@ -39,7 +39,13 @@
   <div id="cp-failed" class="alert alert-danger small d-none mt-3 mb-0" role="alert"></div>
   <div id="cp-review" class="d-none mt-3">
     <img id="cp-review-image" alt="Photo awaiting review" class="img-fluid rounded border mb-2" style="max-height: 28rem;">
-    <p id="cp-review-meta" class="small mb-1"></p>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+      <div class="btn-group btn-group-sm" role="group" aria-label="Rotate photo">
+        <button type="button" id="cp-rotate-left" class="btn btn-outline-secondary" title="Rotate anticlockwise" aria-label="Rotate anticlockwise"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
+        <button type="button" id="cp-rotate-right" class="btn btn-outline-secondary" title="Rotate clockwise" aria-label="Rotate clockwise"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+      </div>
+      <p id="cp-review-meta" class="small mb-0"></p>
+    </div>
     <p id="cp-review-warning" class="small text-warning-emphasis d-none">This photo was grabbed from the camera preview, so it is lower quality. Check the phone's camera support before relying on it.</p>
     <div class="row g-2 align-items-center">
       <div class="col-sm">

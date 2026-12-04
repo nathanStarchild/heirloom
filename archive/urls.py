@@ -55,6 +55,11 @@ urlpatterns = [
         name="capture_retake",
     ),
     path(
+        "captures/<uuid:pk>/rotate/",
+        capture_views.capture_rotate,
+        name="capture_rotate",
+    ),
+    path(
         "captures/<uuid:pk>/discard/",
         capture_views.capture_discard,
         name="capture_discard",

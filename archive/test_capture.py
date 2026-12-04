@@ -1,3 +1,4 @@
+import io
 import json
 from datetime import timedelta
 from unittest import mock
@@ -7,10 +8,12 @@ from django.db import IntegrityError, transaction
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from PIL import Image
 
 from . import capture as service
 from . import tests
 from .models import Capture, CaptureSession, Photo
+from .test_rotation import jpeg_bytes
 
 PHONE_AGENT = "Mozilla/5.0 (Linux; Android 16; Pixel 10)"
 
@@ -46,7 +49,9 @@ class CaptureTestCase(tests.PhotoTestCase):
             **extra,
         )
 
-    def phone_upload(self, capture, data=b"\xff\xd8photo", **fields):
+    def phone_upload(
+        self, capture, data=b"\xff\xd8photo", content_type="image/jpeg", **fields
+    ):
         fields.setdefault("width", 4000)
         fields.setdefault("height", 3000)
         fields.setdefault("method", "image_capture")
@@ -54,16 +59,17 @@ class CaptureTestCase(tests.PhotoTestCase):
             "archive:phone_capture_upload",
             capture.pk,
             data={
-                "image": SimpleUploadedFile("c", data, content_type="image/jpeg"),
+                "image": SimpleUploadedFile("c", data, content_type=content_type),
                 **fields,
             },
         )
 
-    def take(self, item=None, data=b"\xff\xd8photo"):
+    def take(self, item=None, data=b"\xff\xd8photo", content_type="image/jpeg"):
         """Request, start and upload a capture; returns it in received state."""
         capture = service.request_capture(item or self.item)
         self.phone_post("archive:phone_capture_start", capture.pk)
-        self.assertEqual(self.phone_upload(capture, data=data).status_code, 200)
+        response = self.phone_upload(capture, data=data, content_type=content_type)
+        self.assertEqual(response.status_code, 200)
         capture.refresh_from_db()
         return capture
 
@@ -508,6 +514,63 @@ class ReviewTests(CaptureTestCase):
         self.assertEqual(list((self.staging / "captures").iterdir()), [])
         self.assertEqual(Photo.objects.count(), 0)
         self.assertEqual(self.laptop.post(url).status_code, 409)
+
+    def rotate(self, capture, direction="clockwise"):
+        return self.laptop.post(
+            reverse("archive:capture_rotate", args=[capture.pk]),
+            {"direction": direction},
+        )
+
+    def test_rotate_before_accepting(self):
+        self.connect()
+        original = jpeg_bytes()
+        capture = self.take(data=original)
+        before = self.laptop.get(
+            reverse("archive:capture_session"), {"item": self.item.pk}
+        ).json()["capture"]
+        response = self.rotate(capture)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["capture"]
+        self.assertEqual((data["width"], data["height"]), (3000, 4000))
+        self.assertNotEqual(data["file_url"], before["file_url"])
+        self.assertEqual(
+            self.laptop.get(data["file_url"])["Cache-Control"].count("no-store"), 1
+        )
+        self.assertEqual(self.rotate(capture, "anticlockwise").status_code, 200)
+        self.assertEqual(self.rotate(capture, "anticlockwise").status_code, 200)
+
+        photo_id = self.accept(capture).json()["photo"]["id"]
+        photo = Photo.objects.get(pk=photo_id)
+        staged = self.staging / photo.staged_file.name
+        with Image.open(staged) as image:
+            self.assertEqual(image.getexif()[0x0112], 8)
+        content = staged.read_bytes()
+        scan = original.index(b"\xff\xda")
+        self.assertEqual(content[content.index(b"\xff\xda") :], original[scan:])
+
+    def test_rotate_png_frame(self):
+        self.connect()
+        buffer = io.BytesIO()
+        Image.new("RGB", (40, 20), "white").save(buffer, "PNG")
+        capture = self.take(data=buffer.getvalue(), content_type="image/png")
+        self.assertEqual(self.rotate(capture).status_code, 200)
+        with Image.open(self.staging / capture.file.name) as image:
+            self.assertEqual(image.size, (20, 40))
+
+    def test_rotate_rejections_leave_capture_unchanged(self):
+        self.connect()
+        capture = self.take(data=b"\xff\xd8photo")
+        response = self.rotate(capture)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("not a valid JPEG", response.json()["error"])
+        self.assertEqual(self.rotate(capture, "sideways").status_code, 400)
+        capture.refresh_from_db()
+        self.assertEqual((capture.width, capture.height), (4000, 3000))
+        self.assertEqual(
+            (self.staging / capture.file.name).read_bytes(), b"\xff\xd8photo"
+        )
+        service.discard(capture)
+        self.assertEqual(self.rotate(capture).status_code, 409)
 
     def test_retake_replaces_only_the_unconfirmed_capture(self):
         self.connect()

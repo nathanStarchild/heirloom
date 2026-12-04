@@ -53,6 +53,18 @@ def _session_json(request, session):
     return data
 
 
+def _capture_file_url(capture):
+    if not capture.file:
+        return ""
+    url = reverse("archive:capture_file", args=[capture.pk])
+    try:
+        # Rotating rewrites the file, so its version makes the preview reload.
+        version = service.staged_file_version(capture)
+    except OSError:
+        return url
+    return f"{url}?v={version}"
+
+
 def _capture_json(capture):
     if capture is None:
         return None
@@ -64,12 +76,11 @@ def _capture_json(capture):
         "height": capture.height,
         "size": capture.size,
         "method": capture.method,
-        "file_url": (
-            reverse("archive:capture_file", args=[capture.pk]) if capture.file else ""
-        ),
+        "file_url": _capture_file_url(capture),
         "accept_url": reverse("archive:capture_accept", args=[capture.pk]),
         "retake_url": reverse("archive:capture_retake", args=[capture.pk]),
         "discard_url": reverse("archive:capture_discard", args=[capture.pk]),
+        "rotate_url": reverse("archive:capture_rotate", args=[capture.pk]),
     }
 
 
@@ -146,6 +157,7 @@ def capture_create(request, pk):
     return JsonResponse({"capture": _capture_json(capture)}, status=201)
 
 
+@never_cache
 @require_GET
 def capture_file(request, pk):
     capture = get_object_or_404(Capture, pk=pk)
@@ -188,6 +200,19 @@ def capture_retake(request, pk):
     except CaptureError as error:
         return _error(str(error), 409)
     return JsonResponse({"capture": _capture_json(new)}, status=201)
+
+
+@require_POST
+def capture_rotate(request, pk):
+    capture = get_object_or_404(Capture, pk=pk)
+    direction = request.POST.get("direction", "")
+    if direction not in ("clockwise", "anticlockwise"):
+        return _error("Choose clockwise or anticlockwise.", 400)
+    try:
+        capture = service.rotate(capture, clockwise=direction == "clockwise")
+    except CaptureError as error:
+        return _error(str(error), 409)
+    return JsonResponse({"capture": _capture_json(capture)})
 
 
 @require_POST

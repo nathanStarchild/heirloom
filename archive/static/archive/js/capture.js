@@ -30,6 +30,7 @@
   let pollTimer = null;
   let polling = false;
   let reviewCaptureId = null;
+  let reviewFileUrl = null;
 
   function formatSize(bytes) {
     if (bytes >= 1048576) {
@@ -100,8 +101,12 @@
     if (received) {
       if (reviewCaptureId !== capture.id) {
         reviewCaptureId = capture.id;
-        $("#cp-review-image").attr("src", capture.file_url);
         $("#cp-title").val("");
+      }
+      // The URL changes when the photo is rotated.
+      if (reviewFileUrl !== capture.file_url) {
+        reviewFileUrl = capture.file_url;
+        $("#cp-review-image").attr("src", capture.file_url);
       }
       $("#cp-review-meta").text(
         `${capture.width} × ${capture.height} px · ${formatSize(capture.size)} · ${METHODS[capture.method] || capture.method}`
@@ -109,6 +114,7 @@
       $("#cp-review-warning").toggleClass("d-none", capture.method !== "video_frame");
     } else {
       reviewCaptureId = null;
+      reviewFileUrl = null;
     }
   }
 
@@ -183,6 +189,12 @@
   });
   $("#cp-retake").on("click", function () {
     act(this, state.capture.retake_url);
+  });
+  $("#cp-rotate-left").on("click", function () {
+    act(this, state.capture.rotate_url, { direction: "anticlockwise" });
+  });
+  $("#cp-rotate-right").on("click", function () {
+    act(this, state.capture.rotate_url, { direction: "clockwise" });
   });
   $("#cp-discard").on("click", function () {
     act(this, state.capture.discard_url);
