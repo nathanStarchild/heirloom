@@ -1,0 +1,127 @@
+{% extends "base_page.html" %}
+
+{% block title %}Needs attention · Heirloom{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0">Needs attention</h1>
+  {% if photo_count %}
+  <button type="button" id="retry-all" class="btn btn-primary"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Retry all uploads</button>
+  {% endif %}
+</div>
+
+{% for group in groups %}
+<section class="card mb-3">
+  <div class="card-header">
+    <a href="{{ group.item.get_absolute_url }}" class="fw-semibold">{{ group.item.title }}</a>
+  </div>
+  <ul class="list-group list-group-flush">
+    {% for photo in group.photos %}
+    <li class="list-group-item" data-photo data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="badge" data-badge>{% if photo.status == "uploading" %}Stalled{% else %}{{ photo.get_status_display }}{% endif %}</span>
+        <span>{{ photo.title|default:photo.original_filename|default:"Photo" }}</span>
+        <a class="small d-none" data-drive-link href="#" target="_blank" rel="noopener">Open in Drive</a>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-retry>Retry</button>
+      </div>
+      <div class="small text-danger" data-error>{{ photo.upload_error }}</div>
+    </li>
+    {% endfor %}
+    {% for capture in group.captures %}
+    <li class="list-group-item">
+      <span class="badge text-bg-warning">Not reviewed</span>
+      A photo from the phone is waiting for you to
+      <a href="{{ group.item.get_absolute_url }}">upload, retake, or discard it</a>.
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% empty %}
+<p class="text-body-secondary"><i class="bi bi-check-circle" aria-hidden="true"></i> Everything is uploaded and reviewed.</p>
+{% endfor %}
+{% endblock %}
+
+{% block inline_js %}
+<script>
+  (function () {
+    const BADGES = {
+      pending: "text-bg-secondary",
+      uploading: "text-bg-info",
+      uploaded: "text-bg-success",
+      failed: "text-bg-danger",
+    };
+    const LABELS = { pending: "Pending", uploading: "Uploading", uploaded: "Uploaded", failed: "Failed" };
+
+    function render($li, result) {
+      $li.attr("data-status", result.status);
+      $li.find("[data-badge]")
+        .attr("class", `badge ${BADGES[result.status] || "text-bg-secondary"}`)
+        .text(LABELS[result.status] || result.status);
+      $li.find("[data-error]").text(result.upload_error || "");
+      $li.find("[data-retry]").toggleClass("d-none", result.status === "uploaded");
+      $li.find("[data-drive-link]")
+        .toggleClass("d-none", !result.drive_url)
+        .attr("href", result.drive_url || "#");
+    }
+
+    // Returns true when the photo ends up uploaded.
+    async function upload($li) {
+      render($li, { status: "uploading" });
+      let result;
+      try {
+        result = await fetchJSON($li.attr("data-upload-url"), { method: "POST" });
+      } catch (error) {
+        render($li, { status: "failed", upload_error: "Could not reach the server." });
+        return false;
+      }
+      if (!result.data) {
+        render($li, { status: "failed", upload_error: "The upload request failed." });
+        return false;
+      }
+      render($li, result.data);
+      return result.data.status === "uploaded";
+    }
+
+    let busy = false;
+    async function retry($rows) {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      $("#retry-all, [data-retry]").prop("disabled", true);
+      let failed = 0;
+      for (const row of $rows.get()) {
+        if (!(await upload($(row)))) {
+          failed += 1;
+        }
+      }
+      $("#retry-all, [data-retry]").prop("disabled", false);
+      busy = false;
+      if (failed) {
+        showMessage(`${failed} photo${failed === 1 ? "" : "s"} still failed to upload.`, "error");
+      } else {
+        showMessage("All photos uploaded.", "success");
+      }
+    }
+
+    $("[data-photo]").each(function () {
+      const $li = $(this);
+      render($li, {
+        status: $li.attr("data-status"),
+        upload_error: $li.find("[data-error]").text(),
+      });
+      if ($li.attr("data-status") === "uploading") {
+        $li.find("[data-badge]").text("Stalled");
+      }
+    });
+    $("[data-retry]").on("click", function () {
+      retry($(this).closest("[data-photo]"));
+    });
+    $("#retry-all").on("click", function () {
+      retry($("[data-photo]").filter(function () {
+        return $(this).attr("data-status") !== "uploaded";
+      }));
+    });
+  })();
+</script>
+{% endblock %}
