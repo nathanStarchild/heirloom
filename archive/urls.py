@@ -87,6 +87,8 @@ urlpatterns = [
     path("api/people/new/", views.person_create, name="person_create"),
     path("api/languages/", views.language_search, name="language_search"),
     path("api/languages/new/", views.language_create, name="language_create"),
+    path("api/locations/", views.location_search, name="location_search"),
+    path("api/locations/new/", views.location_create, name="location_create"),
     path(
         "api/document-types/",
         views.document_type_search,

@@ -9,6 +9,7 @@ import segno
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -200,9 +201,11 @@ def capture_discard(request, pk):
 
 
 # Phone side. The phone sends its token in a header rather than a cookie, so
-# these views are exempt from CSRF checks.
+# these views are exempt from CSRF checks. They are never cached: the poll URL
+# is shared by every session, and Chrome caches a bare 410 Gone indefinitely.
 
 
+@never_cache
 @require_GET
 def phone_page(request, join_token):
     session = CaptureSession.objects.filter(join_token=join_token).first()
@@ -217,6 +220,7 @@ def phone_page(request, join_token):
 
 
 @csrf_exempt
+@never_cache
 @require_POST
 def phone_join(request, join_token):
     session = CaptureSession.objects.filter(join_token=join_token).first()
@@ -236,6 +240,7 @@ def phone_required(view):
     """Require a valid phone token; final sessions answer 410 Gone."""
 
     @csrf_exempt
+    @never_cache
     @functools.wraps(view)
     def wrapper(request, *args, **kwargs):
         token = request.headers.get(PHONE_TOKEN_HEADER, "")

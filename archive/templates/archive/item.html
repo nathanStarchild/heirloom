@@ -1,5 +1,5 @@
 {% extends "base_page.html" %}
-{% load static %}
+{% load archive_ui %}
 
 {% block title %}{% if item %}{{ item.title }}{% else %}New item{% endif %} · Heirloom{% endblock %}
 
@@ -21,7 +21,7 @@
         <div class="col-md-6">{{ form.document_type.as_field_group }}</div>
         <div class="col-md-6">{{ form.languages.as_field_group }}</div>
       </div>
-      {{ form.location.as_field_group }}
+      {{ form.locations.as_field_group }}
       {% include "archive/includes/date_fields.html" with legend="Document date" year=form.date_year month=form.date_month day=form.date_day %}
       {% include "archive/includes/date_fields.html" with legend="Associated date" year=form.associated_date_year month=form.associated_date_month day=form.associated_date_day help="For example, the date of the original behind a certified copy." %}
       {{ form.transcription.as_field_group }}
@@ -56,7 +56,7 @@
       {% include "archive/includes/detail_row.html" with label="Description" value=item.description %}
       {% include "archive/includes/detail_row.html" with label="Document type" value=item.document_type.name %}
       {% include "archive/includes/detail_row.html" with label="Languages" value=item.languages.all|join:", " %}
-      {% include "archive/includes/detail_row.html" with label="Place of origin" value=item.location %}
+      {% include "archive/includes/detail_row.html" with label="Locations" value=item.locations.all|join:", " %}
       {% include "archive/includes/detail_row.html" with label="Document date" value=item.display_date %}
       {% include "archive/includes/detail_row.html" with label="Associated date" value=item.display_associated_date %}
       {% include "archive/includes/detail_row.html" with label="Transcription" value=item.transcription %}
@@ -129,10 +129,10 @@
 
 {% block inline_js %}
 {% if form %}
-<script src="{% static 'archive/js/picker.js' %}"></script>
+<script src="{% versioned_static 'archive/js/picker.js' %}"></script>
 <script>initPickers();</script>
 {% elif item %}
-<script src="{% static 'archive/js/capture.js' %}" defer></script>
+<script src="{% versioned_static 'archive/js/capture.js' %}" defer></script>
 <script>
   (function () {
     const BADGES = {

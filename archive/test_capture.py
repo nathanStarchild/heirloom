@@ -121,6 +121,20 @@ class SessionTests(CaptureTestCase):
         self.assertEqual(response.status_code, 410)
         self.assertEqual(response.json()["state"], "denied")
 
+    def test_phone_responses_are_never_cached(self):
+        # Chrome caches a bare 410 forever, and every session shares the poll URL.
+        session = service.start_session()
+        page = self.phone.get(reverse("archive:phone_page", args=[session.join_token]))
+        join = self.phone.post(reverse("archive:phone_join", args=[session.join_token]))
+        token = join.json()["phone_token"]
+        service.end(session)
+        gone = self.phone_get("archive:phone_poll", token=token)
+        self.assertEqual(gone.status_code, 410)
+        for response in (page, join, gone):
+            self.assertIn("no-store", response.headers["Cache-Control"])
+        # A versioned script URL makes phones drop an older cached phone.js.
+        self.assertRegex(page.content.decode(), r"archive/js/phone\.js\?v=\d+")
+
     def test_join_unknown_or_finished_token(self):
         url = reverse("archive:phone_join", args=["nope"])
         self.assertEqual(self.phone.post(url).status_code, 410)

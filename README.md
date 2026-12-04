@@ -283,7 +283,12 @@ After the `drive_authorize` command exists (Phase 2, step 3):
    **External**), add only the scope
    `https://www.googleapis.com/auth/drive.file`, and **Publish app** so it is
    **In production**. (Testing-mode refresh tokens expire after 7 days; with only
-   this scope no verification is needed.)
+   this scope no verification is needed.) Publishing first needs the
+   **Branding** page completed: add a domain you own under **Authorized
+   domains** and enter homepage, privacy policy and terms of service links on
+   it. Since the app is not reviewed, the pages need not exist yet. Leave the
+   logo blank; uploading one triggers verification. If Google later asks about
+   the links, create the pages.
 3. Create a **Desktop app** OAuth client and copy the client ID and secret
    immediately. Keep them out of the repository.
 4. Export `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, then run

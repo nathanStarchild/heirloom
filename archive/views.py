@@ -22,7 +22,16 @@ from .forms import (
     PersonForm,
     PersonQuickForm,
 )
-from .models import Alias, Capture, DocumentType, Item, Language, Person, Photo
+from .models import (
+    Alias,
+    Capture,
+    DocumentType,
+    Item,
+    Language,
+    Location,
+    Person,
+    Photo,
+)
 from .photos import PhotoStagingError, pending_photos, stage_photo, upload_photo
 
 SEARCH_LIMIT = 20
@@ -207,7 +216,7 @@ def item_create(request):
 def item_detail(request, pk):
     item = get_object_or_404(
         Item.objects.select_related("person", "document_type").prefetch_related(
-            "associated_people", "languages"
+            "associated_people", "languages", "locations"
         ),
         pk=pk,
     )
@@ -275,7 +284,7 @@ def _name_search(request, model):
 
 def _name_create(request, model):
     """Create a named record, or return the existing one with that name."""
-    form = NameForm(request.POST)
+    form = NameForm(request.POST, max_length=model._meta.get_field("name").max_length)
     if not form.is_valid():
         return _form_errors(form)
     name = form.cleaned_data["name"]
@@ -296,6 +305,16 @@ def language_search(request):
 @require_POST
 def language_create(request):
     return _name_create(request, Language)
+
+
+@require_GET
+def location_search(request):
+    return _name_search(request, Location)
+
+
+@require_POST
+def location_create(request):
+    return _name_create(request, Location)
 
 
 @require_GET

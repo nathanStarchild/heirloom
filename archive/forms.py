@@ -3,7 +3,7 @@ from django.db import transaction
 from django.urls import reverse
 
 from .dates import date_bounds, parse_partial_date
-from .models import Alias, DocumentType, Item, Language, Person
+from .models import Alias, DocumentType, Item, Language, Location, Person
 
 
 class PickerMixin:
@@ -88,7 +88,7 @@ class ItemForm(forms.ModelForm):
             "associated_date_day",
             "document_type",
             "languages",
-            "location",
+            "locations",
             "description",
             "transcription",
             "translation",
@@ -103,7 +103,7 @@ class ItemForm(forms.ModelForm):
             "associated_date_year": "Year",
             "associated_date_month": "Month",
             "associated_date_day": "Day",
-            "location": "Place of origin",
+            "locations": "Locations",
         }
         widgets = {
             "person": PickerSelect(
@@ -117,6 +117,9 @@ class ItemForm(forms.ModelForm):
             ),
             "languages": PickerSelectMultiple(
                 "archive:language_search", "archive:language_create"
+            ),
+            "locations": PickerSelectMultiple(
+                "archive:location_search", "archive:location_create"
             ),
             **_date_widgets("date"),
             **_date_widgets("associated_date"),
@@ -144,6 +147,7 @@ class ItemForm(forms.ModelForm):
         with transaction.atomic():
             item.save_with_people(self.cleaned_data["associated_people"])
             item.languages.set(self.cleaned_data["languages"])
+            item.locations.set(self.cleaned_data["locations"])
         return item
 
 
@@ -158,9 +162,13 @@ class PersonQuickForm(forms.ModelForm):
 
 
 class NameForm(forms.Form):
-    """Inline creation of a language or document type."""
+    """Inline creation of a language, location or document type."""
 
     name = forms.CharField(max_length=100)
+
+    def __init__(self, *args, max_length=100, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["name"] = forms.CharField(max_length=max_length)
 
 
 class PersonForm(forms.ModelForm):

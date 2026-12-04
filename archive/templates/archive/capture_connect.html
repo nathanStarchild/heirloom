@@ -1,5 +1,5 @@
 {% extends "base_page.html" %}
-{% load static %}
+{% load archive_ui %}
 
 {% block title %}Connect phone · Heirloom{% endblock %}
 
@@ -13,5 +13,5 @@
 {% endblock %}
 
 {% block inline_js %}
-<script src="{% static 'archive/js/capture.js' %}"></script>
+<script src="{% versioned_static 'archive/js/capture.js' %}"></script>
 {% endblock %}

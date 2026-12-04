@@ -1,5 +1,5 @@
 {% extends "base_page.html" %}
-{% load static %}
+{% load archive_ui %}
 
 {% block title %}Heirloom camera{% endblock %}
 {% block navbar %}{% endblock %}
@@ -41,5 +41,5 @@
 {% endblock %}
 
 {% block inline_js %}
-<script src="{% static 'archive/js/phone.js' %}"></script>
+<script src="{% versioned_static 'archive/js/phone.js' %}"></script>
 {% endblock %}

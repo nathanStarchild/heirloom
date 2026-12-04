@@ -45,6 +45,7 @@ from .models import (
     DocumentType,
     Item,
     Language,
+    Location,
     Person,
     Photo,
 )
@@ -413,11 +414,14 @@ class ItemFormTests(ItemTestCase):
 
     def test_saves_relationships_and_dates(self):
         english = Language.objects.create(name="English")
+        sent_from = Location.objects.create(name="Cardiff")
+        sent_to = Location.objects.create(name="Riga")
         letter = DocumentType.objects.create(name="Letter")
         form = ItemForm(
             data=self.data(
                 associated_people=[self.bob.pk],
                 languages=[english.pk],
+                locations=[sent_from.pk, sent_to.pk],
                 document_type=letter.pk,
                 date_year="1952",
                 date_month="2",
@@ -430,6 +434,7 @@ class ItemFormTests(ItemTestCase):
         self.assertEqual(item.person, self.anna)
         self.assertEqual(list(item.associated_people.all()), [self.bob])
         self.assertEqual(list(item.languages.all()), [english])
+        self.assertEqual(list(item.locations.all()), [sent_from, sent_to])
         self.assertEqual(item.document_type, letter)
         self.assertEqual(item.date_earliest, datetime.date(1952, 2, 29))
 
@@ -527,13 +532,22 @@ class ItemViewTests(ItemTestCase):
             title="Passport",
             date_year=1950,
             date_month=3,
-            location="Riga",
             document_type=DocumentType.objects.create(name="Passport"),
         )
         item.associated_people.add(self.bob)
+        item.locations.add(
+            Location.objects.create(name="Riga"), Location.objects.create(name="Paris")
+        )
         item.languages.add(Language.objects.create(name="Latvian"))
         response = self.client.get(item.get_absolute_url())
-        for text in ["Passport", "1950-03", "Riga", "Latvian", "Anna Smith", "Bob"]:
+        for text in [
+            "Passport",
+            "1950-03",
+            "Paris, Riga",
+            "Latvian",
+            "Anna Smith",
+            "Bob",
+        ]:
             self.assertContains(response, text)
         self.assertContains(response, "Add photos")
         self.assertNotContains(response, "<select")
@@ -608,7 +622,12 @@ class PickerEndpointTests(TestCase):
         self.assertEqual((person.first_name, person.last_name), ("Bob", "Jones"))
 
     def test_create_endpoints_require_post(self):
-        for name in ["person_create", "language_create", "document_type_create"]:
+        for name in [
+            "person_create",
+            "language_create",
+            "location_create",
+            "document_type_create",
+        ]:
             with self.subTest(name=name):
                 response = self.client.get(reverse(f"archive:{name}"))
                 self.assertEqual(response.status_code, 405)
@@ -622,6 +641,7 @@ class PickerEndpointTests(TestCase):
     def test_named_records(self):
         for model, prefix in [
             (Language, "language"),
+            (Location, "location"),
             (DocumentType, "document_type"),
         ]:
             with self.subTest(model=model.__name__):
@@ -646,6 +666,17 @@ class PickerEndpointTests(TestCase):
                     self.client.get(search, {"q": "xyz"}).json()["results"], []
                 )
 
+    def test_named_record_length_follows_model(self):
+        long_name = "x" * 150
+        response = self.client.post(
+            reverse("archive:location_create"), {"name": long_name}
+        )
+        self.assertEqual(response.status_code, 201)
+        response = self.client.post(
+            reverse("archive:language_create"), {"name": long_name}
+        )
+        self.assertEqual(response.status_code, 400)
+
 
 class ItemSearchTests(ItemTestCase):
     def search(self, **params):
@@ -663,8 +694,9 @@ class ItemSearchTests(ItemTestCase):
         welsh = Language.objects.create(name="Welsh")
         deed = DocumentType.objects.create(name="Deed")
         self.anna.aliases.create(name="Annie")
-        a = self.make_item(title="Letter", transcription="Dear Mam", location="Cardiff")
+        a = self.make_item(title="Letter", transcription="Dear Mam")
         a.languages.add(welsh)
+        a.locations.add(Location.objects.create(name="Cardiff"))
         Item(title="Land", document_type=deed).save_with_people([self.bob])
         for query, expected in [
             ("mam", ["Letter"]),

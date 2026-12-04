@@ -103,6 +103,21 @@ class Language(models.Model):
         return self.name
 
 
+class Location(models.Model):
+    """A place connected to an item, such as where a letter was sent from or to.
+
+    Free text, so historical or uncertain place names can be entered.
+    """
+
+    name = models.CharField(max_length=200, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
 class ItemQuerySet(models.QuerySet):
     """Refuses bulk paths that would bypass Item's date and people rules.
 
@@ -115,7 +130,7 @@ class ItemQuerySet(models.QuerySet):
     TEXT_SEARCH_LOOKUPS = (
         "title",
         "description",
-        "location",
+        "locations__name",
         "transcription",
         "translation",
         "notes",
@@ -224,7 +239,7 @@ class Item(models.Model):
     associated_date_latest = models.DateField(null=True, blank=True, editable=False)
 
     description = models.TextField(blank=True)
-    location = models.CharField(max_length=200, blank=True)
+    locations = models.ManyToManyField(Location, blank=True, related_name="items")
     languages = models.ManyToManyField(Language, blank=True, related_name="items")
     transcription = models.TextField(blank=True)
     translation = models.TextField(blank=True)

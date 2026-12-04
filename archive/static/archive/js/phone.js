@@ -40,7 +40,8 @@
     if (phoneToken) {
       headers.set("X-Phone-Token", phoneToken);
     }
-    return fetch(url, { ...options, headers, credentials: "same-origin" });
+    // no-store also skips any 410 cached before the server sent no-store.
+    return fetch(url, { ...options, headers, credentials: "same-origin", cache: "no-store" });
   }
 
   async function readJSON(response) {
@@ -334,7 +335,11 @@
     }
     let response;
     try {
-      response = await fetch(data.joinUrl, { method: "POST", credentials: "same-origin" });
+      response = await fetch(data.joinUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
     } catch (error) {
       say("Could not reach the laptop. Check that both are on the same Wi-Fi.");
       return false;

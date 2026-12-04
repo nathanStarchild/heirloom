@@ -1,5 +1,9 @@
+import os
+
 from django import template
 from django.contrib.messages import get_messages
+from django.contrib.staticfiles import finders
+from django.templatetags.static import static
 from django.forms import CheckboxInput, RadioSelect, Select
 
 register = template.Library()
@@ -39,3 +43,14 @@ def pending_messages(context):
         {"message": str(message), "level": message.level_tag}
         for message in get_messages(request)
     ]
+
+
+@register.simple_tag
+def versioned_static(path):
+    """A static URL with the file's modification time, so browsers that cached
+    an older copy (static files are served without Cache-Control) fetch the new one."""
+    url = static(path)
+    found = finders.find(path)
+    if not found:
+        return url
+    return f"{url}?v={int(os.path.getmtime(found))}"
