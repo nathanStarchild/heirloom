@@ -3,6 +3,7 @@
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -88,3 +89,30 @@ def get_google_drive(environ=os.environ):
             "both GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET."
         )
     return config
+
+
+def get_phone_base_url(environ=os.environ):
+    """Return HEIRLOOM_PHONE_BASE_URL without a trailing slash, or "" if unset."""
+    raw = environ.get("HEIRLOOM_PHONE_BASE_URL", "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        parts.port  # noqa: B018 - raises ValueError for a bad port
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or parts.username
+        or parts.password
+    ):
+        raise ImproperlyConfigured(
+            f"HEIRLOOM_PHONE_BASE_URL has invalid value {raw!r}. Use an http or "
+            "https URL with no path, such as http://192.168.1.20:8000."
+        )
+    return raw.rstrip("/")

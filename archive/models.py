@@ -1,3 +1,4 @@
+import secrets
 import uuid
 from pathlib import Path
 
@@ -5,10 +6,11 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.storage import FileSystemStorage
 from django.db import models, transaction
-from django.db.models import Q
+from django.db.models import Q, Value
 from django.db.models.signals import m2m_changed
 from django.dispatch import receiver
 from django.urls import reverse
+from django.utils import timezone
 
 from .dates import date_bounds, format_partial_date, validate_partial_date
 
@@ -439,3 +441,125 @@ class Photo(models.Model):
         if self.status == self.Status.UPLOADED and self.drive_file_id:
             return f"https://drive.google.com/file/d/{self.drive_file_id}/view"
         return ""
+
+
+def new_join_token():
+    return secrets.token_urlsafe(32)
+
+
+class CaptureSession(models.Model):
+    """A phone camera connection. At most one session is active at a time."""
+
+    class Status(models.TextChoices):
+        WAITING = "waiting", "Waiting for phone"
+        JOIN_REQUESTED = "join_requested", "Phone asking to join"
+        CONNECTED = "connected", "Connected"
+        DENIED = "denied", "Denied"
+        DISCONNECTED = "disconnected", "Disconnected"
+        ENDED = "ended", "Ended"
+
+    ACTIVE_STATUSES = (Status.WAITING, Status.JOIN_REQUESTED, Status.CONNECTED)
+    FINAL_STATUSES = (Status.DENIED, Status.DISCONNECTED, Status.ENDED)
+
+    join_token = models.CharField(
+        max_length=64, unique=True, default=new_join_token, editable=False
+    )
+    phone_token = models.CharField(
+        max_length=64, blank=True, db_index=True, editable=False
+    )
+    status = models.CharField(
+        max_length=14, choices=Status.choices, default=Status.WAITING, db_index=True
+    )
+    phone_user_agent = models.CharField(max_length=300, blank=True)
+    phone_last_seen = models.DateTimeField(null=True, blank=True)
+    camera_error = models.TextField(blank=True)
+    camera_info = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            # A constant expression makes every active row collide with the others.
+            models.UniqueConstraint(
+                Value(1),
+                condition=Q(status__in=["waiting", "join_requested", "connected"]),
+                name="one_active_capture_session",
+            )
+        ]
+
+    def __str__(self):
+        return f"Capture session {self.pk} ({self.status})"
+
+    @property
+    def is_active(self):
+        return self.status in self.ACTIVE_STATUSES
+
+
+def capture_file_name(capture_id, extension):
+    return f"captures/{capture_id}{extension}"
+
+
+class Capture(models.Model):
+    """A photo taken by the phone that the operator has not yet reviewed."""
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        TAKING = "taking", "Taking"
+        RECEIVED = "received", "Received"
+        FAILED = "failed", "Failed"
+        ACCEPTED = "accepted", "Accepted"
+        DISCARDED = "discarded", "Discarded"
+
+    class Method(models.TextChoices):
+        IMAGE_CAPTURE = "image_capture", "Full resolution"
+        IMAGE_CAPTURE_DEFAULT = "image_capture_default", "Default resolution"
+        VIDEO_FRAME = "video_frame", "Video frame"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey(
+        CaptureSession, on_delete=models.PROTECT, related_name="captures"
+    )
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="captures")
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.REQUESTED,
+        db_index=True,
+    )
+    file = models.FileField(
+        storage=staging_storage, max_length=100, blank=True, editable=False
+    )
+    content_type = models.CharField(max_length=100, blank=True)
+    size = models.PositiveBigIntegerField(default=0)
+    width = models.PositiveIntegerField(default=0)
+    height = models.PositiveIntegerField(default=0)
+    method = models.CharField(max_length=21, choices=Method.choices, blank=True)
+    error = models.TextField(blank=True)
+    photo = models.OneToOneField(
+        Photo,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="capture",
+    )
+    requested_at = models.DateTimeField(default=timezone.now)
+    received_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-requested_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session"],
+                condition=Q(status__in=["requested", "taking"]),
+                name="one_outstanding_capture_per_session",
+            ),
+            models.UniqueConstraint(
+                fields=["item"],
+                condition=Q(status="received"),
+                name="one_received_capture_per_item",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Capture {self.id} ({self.status})"

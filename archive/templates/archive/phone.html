@@ -1,0 +1,45 @@
+{% extends "base_page.html" %}
+{% load static %}
+
+{% block title %}Heirloom camera{% endblock %}
+{% block navbar %}{% endblock %}
+
+{% block extra_head %}
+<style>
+  body { background: #000; color: #fff; }
+  #phone-video { width: 100%; max-height: 75vh; background: #111; object-fit: contain; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="phone"
+     data-session-over="{{ session_over|yesno:'true,false' }}"
+     data-join-url="{% url 'archive:phone_join' join_token %}"
+     data-join-token="{{ join_token }}"
+     data-poll-url="{% url 'archive:phone_poll' %}"
+     data-status-url="{% url 'archive:phone_status' %}"
+     data-start-url-template="{% url 'archive:phone_capture_start' '00000000-0000-0000-0000-000000000000' %}"
+     data-upload-url-template="{% url 'archive:phone_capture_upload' '00000000-0000-0000-0000-000000000000' %}"
+     data-error-url-template="{% url 'archive:phone_capture_error' '00000000-0000-0000-0000-000000000000' %}">
+  <h1 class="h5 mb-3"><i class="bi bi-camera" aria-hidden="true"></i> Heirloom camera</h1>
+  <p id="phone-status" class="lead" role="status" aria-live="polite">Connecting…</p>
+  <div id="phone-problem" class="alert alert-warning d-none" role="alert"></div>
+  <div id="phone-insecure" class="alert alert-warning d-none" role="alert">
+    <p class="fw-bold">This page needs Chrome's "treat as secure" setting before it can use the camera.</p>
+    <ol class="mb-0">
+      <li>Open <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> in Chrome.</li>
+      <li>Enter exactly this address: <code id="phone-origin"></code></li>
+      <li>Set the flag to <strong>Enabled</strong> and tap <strong>Relaunch</strong>.</li>
+      <li>Come back to this page, or scan the code again.</li>
+    </ol>
+  </div>
+  <video id="phone-video" class="d-none rounded" autoplay muted playsinline></video>
+  <p id="phone-wake" class="small text-body-secondary mt-3 d-none">
+    This phone cannot keep the screen awake. Lengthen the screen timeout in the phone's settings so the camera stays connected.
+  </p>
+</div>
+{% endblock %}
+
+{% block inline_js %}
+<script src="{% static 'archive/js/phone.js' %}"></script>
+{% endblock %}

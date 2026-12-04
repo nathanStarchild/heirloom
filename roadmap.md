@@ -6,6 +6,8 @@ Build a locally operated Django application for cataloguing family documents and
 
 This roadmap records decisions made so far alongside outstanding questions. Resolve the relevant Phase 0 questions before committing to the remaining data schema, storage integration, or capture architecture. Later phases can be adjusted as implementation progresses.
 
+**Who does each task:** Tasks marked **[User]** are for the project owner to do by hand. They need real accounts, devices, networks, or secrets, such as Google Cloud setup, signing in, setting environment variables, running the server on the LAN, configuring phones, and testing on real devices. Coding agents must not attempt **[User]** tasks or tick them off. Agents may write the code and documentation those tasks depend on. When blocked by an unfinished **[User]** task, an agent should stop and say what the user needs to do. Unmarked tasks are for coding agents.
+
 ## Phase 0: Questions and decisions
 
 Record answers and rationale here before implementation; update the later phases to match. Unchecked recommendations are starting points, not final decisions.
@@ -50,7 +52,7 @@ Record answers and rationale here before implementation; update the later phases
 ### Hosting and access
 
 - [x] **Host:** Initially run on the user's Ubuntu laptop, reachable by devices on the LAN. Django's development server is acceptable if it meets the workflow's needs. Running on the sister's computer, Docker, and a Raspberry Pi are possibilities to revisit later, not initial requirements.
-- [x] **Phone camera access:** Solve the mobile browser's secure-context requirement as part of implementation. Investigate a locally trusted HTTPS certificate and an HTTPS-capable development server or local proxy; verify the chosen approach on Android Chrome and the target LAN. A certificate warning bypass alone may not establish a trusted secure context. Consider other approaches only if they work reliably on the target devices; do not assume ordinary LAN HTTP permits camera access.
+- [x] **Phone camera access:** Chrome only allows camera access from a secure context. Implement the Chrome flag approach: on each phone, enable `chrome://flags/#unsafely-treat-insecure-origin-as-secure` for the laptop's plain-HTTP origin, for example `http://192.168.1.20:8000`, and serve the app with Django's `runserver 0.0.0.0:8000`. This needs no certificates or extra server, but it relies on an experimental Chrome flag and must be updated when the laptop's LAN address changes. A locally trusted certificate (mkcert plus a Caddy HTTPS proxy, with the CA installed on each phone) is documented in Phase 3 as a fallback only. Do not implement it unless the flag stops working. A certificate warning bypass alone does not establish a secure context.
 - [x] **Access:** No app logins are required initially; any device on the trusted LAN may access the app. A phone still requires laptop approval to join a photography session. Do not expose the app directly to the internet; logins can be added later if needed.
 
 ## Development and style
@@ -131,9 +133,9 @@ Build the pages described in Phase 0 under **Interface** with ordinary Django fo
 
 Implement the steps below in order. See Phase 0 **Google Drive and data safety** for the decisions behind them. Phase 2 builds the staging and upload service plus a plain file-upload form on the Item page. The form is the test entry point for this phase and a lasting fallback for photos taken elsewhere. Phase 3 reuses the same service for phone captures. The app must still run and pass tests with no Google configuration; only uploads need it.
 
-### 1. Manual Google setup (done by the user, not an agent)
+### 1. [User] Manual Google setup
 
-Do this once, after the `drive_authorize` command in step 3 exists. Any Google account can own the Cloud project; only the final sign-in must be the sister's account. Google renames console menus occasionally; the names below match the "Google Auth Platform" console.
+**[User]** The project owner does every step in this section by hand; coding agents only keep the README instructions in step 2 accurate. Do this once, after the `drive_authorize` command in step 3 exists. Any Google account can own the Cloud project; only the final sign-in must be the sister's account. Google renames console menus occasionally; the names below match the "Google Auth Platform" console.
 
 1. Go to <https://console.cloud.google.com/>, sign in, and create a project, for example `Heirloom`.
 2. In **APIs & Services → Library**, search for **Google Drive API** and click **Enable**.
@@ -238,7 +240,7 @@ Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 wi
   - the photo file view from staging and from Drive;
   - the upload endpoint's JSON;
   - `upload_pending`.
-- [ ] With real credentials and a non-sensitive test Item, do a manual check and record the results in the README:
+- [ ] **[User]** With real credentials and a non-sensitive test Item, do this manual check and record the results in the README, or give them to an agent to write up:
   - upload two photos and confirm the Item subfolder, names, and order in Drive and in the app;
   - check that the downloaded file's MD5 matches the original;
   - disconnect the network mid-upload, confirm the failure state and kept file, reconnect, and retry;
@@ -250,11 +252,126 @@ Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 wi
 
 ## Phase 3: Laptop and phone capture session
 
-- [ ] Build the laptop workflow to save a valid Item, start/end a session, approve or deny a QR-joined phone, see connection and upload status, review each captured still, and choose upload or retake before continuing to the next ordered photo.
-- [ ] Build the phone joining and camera page, including permission requests, rear-camera selection, explicit connection state, and handling of disconnects or expired sessions. Start a new session after a disconnect.
-- [ ] Implement high-quality remote capture and still review using a suitable transport, automatic camera settings, and the original capture. Live preview and manual camera controls are not required initially. Keep unconfirmed captures out of the Photo table; when the operator chooses upload, call Phase 2's `stage_photo` then `upload_photo`, so a retake never touches an uploaded photo.
-- [ ] Protect session joining and state-changing operations according to the Phase 0 access decision. Avoid exposing private archive data unnecessarily to the phone.
-- [ ] Exercise the full workflow on the actual laptop and phone, including denied pairing, failed upload, disconnection and new-session recovery, page refresh, duplicate capture requests, retakes, and multi-page documents.
+Implement the steps below in order. They build on Phase 2's `archive/photos.py` (`stage_photo`, `upload_photo`) and the Item page photo section. Phase 0 **Photography workflow** and **Hosting and access** record the decisions behind this phase. The design decisions below are starting points; revise them here if device testing shows a problem.
+
+**Design decisions**
+
+- **Transport:** Use plain HTTP short polling through Django: the phone polls for capture requests and the laptop polls for state. Each client waits for a response before scheduling its next poll one second later, so polls never overlap. Do not add WebSockets, Django Channels, or an ASGI server. Polling works with `runserver`, is easy to test, and a delay of a second or two before a capture is acceptable.
+- **Session scope:** Allow one active capture session at a time across the whole app. It is not tied to an Item, so the phone stays connected while the operator moves between Items. Starting a new session ends any existing one.
+- **Phone screen:** The phone shows its own live viewfinder locally to help with framing, plus connection status. It never receives Item metadata, titles, or other archive data; a capture request contains only an opaque capture ID.
+- **Capture method:** Use `ImageCapture.takePhoto()` at the camera's maximum photo resolution, which gives full sensor resolution on supporting Chrome builds. If that fails, try `takePhoto()` without options. As a last resort, grab a video frame to a canvas and encode it as PNG, avoiding lossy recompression. Record which method was used, and the actual pixel dimensions, so the operator can see a lower-quality fallback.
+- **One capture at a time:** A session can have only one outstanding capture request. An Item can have only one received capture waiting for review. **Take photo** is unavailable until the current capture is accepted, retaken, or discarded.
+- **Unconfirmed captures:** Store these in a separate `Capture` model and staging subdirectory, not as Photos. They persist until the operator accepts or discards them, even if the session ends or the page reloads. Accepting one turns it into a Photo through `stage_photo`, which appends it in order, then uploads it.
+- **Access:** Following Phase 0, there are no logins. The QR code's join URL contains an unguessable token. Only the operator can approve the phone. Afterwards the phone authenticates every request with a separate phone token issued at join.
+
+### 1. Phone secure context (Chrome flag)
+
+- [x] Document in the README how to run the app for the phone: `python manage.py runserver 0.0.0.0:8000`, adding the laptop's LAN IP to `DJANGO_ALLOWED_HOSTS`, and opening the laptop browser at `http://<laptop-ip>:8000`, not `localhost`, so the QR code contains an address the phone can reach.
+- [ ] **[User]** On the laptop, find its LAN IP, add it to `DJANGO_ALLOWED_HOSTS` (and optionally set `HEIRLOOM_PHONE_BASE_URL`), open the firewall port if needed, start the server as documented, and open the app at the LAN address. Repeat the address steps at each new location.
+- [x] Add an optional `HEIRLOOM_PHONE_BASE_URL` environment variable, for example `http://192.168.1.20:8000`, used to build the join URL. If unset, build it from the laptop request. If that host is `localhost`, `127.0.0.1`, or `::1`, show a warning beside the QR code explaining both fixes. Validate the variable as an `http` or `https` URL with no path, and document it with the other variables.
+- [x] Document phone setup in the README for non-technical users:
+  1. Find the laptop's IP with `hostname -I`. If `ufw` is active, allow the port with `sudo ufw allow 8000/tcp`.
+  2. On the phone, open Chrome and go to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+  3. Enter the origin, for example `http://192.168.1.20:8000`. Several origins may be entered separated by commas, so the home and sister's-house addresses can both be listed.
+  4. Set the flag to **Enabled** and tap **Relaunch**.
+  5. Repeat when the laptop's address changes. A DHCP reservation on the router keeps it stable.
+  6. Phone and laptop must be on the same Wi-Fi network, and not a guest network with client isolation.
+- [ ] **[User]** Following the README, enable the Chrome flag on each phone for the laptop's origin(s), and confirm the phone page no longer shows the insecure-context message.
+- [x] On the phone page, check `window.isSecureContext`. If false, show the exact `location.origin` to enter in the flag, with the steps above, instead of trying the camera.
+- [x] **Documented fallback only (do not implement):** Add a README section marked "Fallback, not implemented or tested" describing a local certificate:
+  - install `mkcert` and `libnss3-tools`, run `mkcert -install`, and run `mkcert <laptop-ip> localhost 127.0.0.1`;
+  - run Caddy with a Caddyfile like `https://<laptop-ip>:8443 { tls <cert>.pem <key>.pem; reverse_proxy 127.0.0.1:8000 }`;
+  - copy `$(mkcert -CAROOT)/rootCA.pem` to each phone and install it under **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate**;
+  - note the Django settings this would need: `CSRF_TRUSTED_ORIGINS`, `SECURE_PROXY_SSL_HEADER`, and `HEIRLOOM_PHONE_BASE_URL` with `https`.
+
+### 2. Dependencies and models
+
+- [x] Add `segno` (pure Python, no dependencies; 1.6.6 when this was written), pinned, to generate the QR code as inline SVG. Vendor no new JavaScript libraries.
+- [x] Add these models and generate a migration:
+
+| Model | Fields |
+|---|---|
+| **CaptureSession** | `join_token` (unique, `secrets.token_urlsafe(32)`), `phone_token` (blank until a phone joins; compare with `secrets.compare_digest`), `status` (`TextChoices`: `waiting`, `join_requested`, `connected`, `denied`, `disconnected`, `ended`), `phone_user_agent` (shown to the operator when approving), `phone_last_seen` (nullable), `camera_error` (blank), `camera_info` (`JSONField`: camera label and photo capabilities reported by the phone), `created_at`, and `ended_at` (nullable). |
+| **Capture** | `id` (`UUIDField` primary key), `session` (FK, `PROTECT`), `item` (FK, `PROTECT`), `status` (`TextChoices`: `requested`, `taking`, `received`, `failed`, `accepted`, `discarded`), `file` (`FileField` using Phase 2's `staging_storage`, named `captures/<id><ext>`, blank), `content_type`, `size`, `width`, `height`, `method` (`image_capture`, `image_capture_default`, or `video_frame`), `error`, `photo` (nullable `OneToOneField` to Photo, set on accept), `requested_at`, and `received_at` (nullable). |
+
+- [x] Add a partial `UniqueConstraint` allowing at most one Capture per session with status `requested` or `taking`, and another allowing at most one Capture per Item with status `received`.
+- [x] Ensure only one CaptureSession is ever in `waiting`, `join_requested`, or `connected`. Do this in a transaction when starting a session, with a partial unique constraint if practical.
+- [x] Put state transitions in a service module such as `archive/capture.py`. Each transition is a conditional queryset update, as in Phase 2, so concurrent requests cannot apply conflicting changes. A `refresh_session(session)` helper, called on every poll, applies timeouts and persists the results:
+  - `waiting` for more than 15 minutes becomes `ended` (expired);
+  - `connected` with `phone_last_seen` older than 15 seconds becomes `disconnected`;
+  - a `requested` capture older than 30 seconds, or a `taking` capture older than 180 seconds (allowing slow Wi-Fi uploads of large files), becomes `failed` with a clear message.
+- [x] A `disconnected`, `denied`, or `ended` session is final; per Phase 0, never reconnect it automatically.
+- [x] Use module-level constants for timeouts and patch `django.utils.timezone.now` in tests. No new test dependency is needed.
+
+### 3. Laptop endpoints and Item page
+
+All laptop endpoints return JSON except the QR code and image file endpoints. They use the `base.js` fetch helper, with URLs passed in `data-` attributes.
+
+- [x] **Session endpoints:**
+  - `POST /capture/session/start/` ends any active session and creates a new `waiting` session.
+  - `GET /capture/session/?item=<pk>` returns the session state: status, phone user agent, last seen, camera error and info, and the join URL. For the given Item it also returns its outstanding or received capture, if any.
+  - `POST /capture/session/<pk>/approve/`, `/deny/`, and `/end/` change the session's state.
+  - `GET /capture/session/<pk>/qr.svg` returns the join URL as an SVG QR code.
+- [x] **Capture endpoints:**
+  - `POST /items/<pk>/captures/` (**Take photo**) creates a `requested` capture. It returns 409 with a clear message if the session isn't connected, a capture is outstanding, or the Item has an unreviewed capture.
+  - `GET /captures/<id>/file/` serves the received image for review.
+  - `POST /captures/<id>/accept/`, with an optional photo title, runs in a transaction. Phase 2's `stage_photo(item, uploaded_file, title="")` reads `uploaded_file.name`, `.content_type` and `.chunks()`. Pass it a `django.core.files.File` opened on the capture file, with `name` set to a descriptive filename and a `content_type` attribute set from the capture. It copies the file into staging, computes the checksum, and appends the Photo in order. Then set the capture's `photo` and status `accepted`, and delete the capture file after commit. It is idempotent: a repeated accept returns the same Photo. Upload then happens through the existing `photo_upload` endpoint, `POST /photos/<pk>/upload/`.
+  - `POST /captures/<id>/retake/` atomically discards the received capture, deletes its file, and creates a new `requested` capture.
+  - `POST /captures/<id>/discard/` discards without retaking.
+- [x] **Item page photo section (view mode only):** Capture needs a saved, valid Item, so hide capture controls in create and edit modes. Show:
+  - **Phone panel:** a status badge for each state; **Connect phone** or **Start new session**; the QR code, with the join URL as text and the localhost warning when relevant; join-request details with **Allow** and **Deny**; and the last seen time and any camera error.
+  - **Take photo** button: enabled only when connected with nothing outstanding. While a capture is in progress, show "Waiting for phone…".
+  - **Review panel** for a received capture: the image, its pixel dimensions, file size, and capture method (with a warning for `video_frame`), an optional title field, and **Upload**, **Retake**, and **Discard** buttons.
+  - The Phase 2 photo list, in order with upload status. Accepted captures appear as pending and upload automatically through the Phase 2 upload endpoint while the operator continues.
+- [x] Poll session state every second while a session is active or a capture is outstanding. Rebuild the whole panel from server state on every response, so a page refresh restores everything. Disable buttons while their request is in flight to prevent double submission. Report failures through the shared toast.
+
+### 4. Phone endpoints and page
+
+- [x] **Join flow:**
+  - `GET /phone/<join_token>/` serves a standalone, mobile-first page. It extends `base_page.html` without the navbar and shows no archive data. An unknown or finished token shows "This session has ended; ask the operator to start a new one."
+  - `POST /phone/<join_token>/join/` moves a `waiting` session to `join_requested`, stores the user agent, and returns a newly generated phone token. If a phone has already joined, it returns 409 ("This session already has a phone").
+  - The page keeps the phone token in `sessionStorage` and sends it in an `X-Phone-Token` header on all later requests. A missing or wrong token gets 403.
+- [x] **Other endpoints**, all requiring the phone token:
+  - `GET /phone/poll/` updates `phone_last_seen` and returns `{state, capture_id}`. Phase 0 has no reconnection, so it returns 410 once the session is final.
+  - `POST /phone/status/` reports camera info or a camera error.
+  - `POST /phone/captures/<id>/start/` moves a capture from `requested` to `taking`.
+  - `POST /phone/captures/<id>/upload/` accepts a multipart image plus `width`, `height`, and `method`. It streams the file to `captures/<id><ext>` under `HEIRLOOM_STAGING_DIR` with `fsync` and an atomic rename, then marks the capture `received`. It is idempotent if already received. It rejects captures from other sessions or in the wrong state, and accepts `image/*` only, with no size limit.
+  - `POST /phone/captures/<id>/error/` marks the capture `failed` with the phone's message.
+- [x] **Phone page behaviour:**
+  1. Show "Waiting for approval…" while polling.
+  2. Once connected, call `getUserMedia({audio: false, video: {facingMode: {ideal: "environment"}, width: {ideal: 4096}, height: {ideal: 3072}}})`, show the viewfinder full-screen, and report the camera label and `getPhotoCapabilities()` through `/phone/status/`.
+  3. Map `NotAllowedError`, `NotFoundError`, and `NotReadableError` to plain-language messages, such as how to allow the camera in Chrome's site settings. Show them on the phone and report them to the laptop.
+  4. Request a screen wake lock with `navigator.wakeLock.request("screen")` and re-request it on `visibilitychange`. If unsupported, show advice to lengthen the screen timeout.
+  5. When a poll returns a `capture_id`: call start, take the photo using the method order in **Design decisions**, read the dimensions with `createImageBitmap(blob)`, and upload. Show "Sending…" and a brief "Sent" confirmation. Retry the upload up to 3 times on network errors before reporting an error.
+  6. On a 410, stop the camera and polling, and show the "session ended / disconnected" message.
+
+### 5. Verification
+
+- [x] Add Django tests for:
+  - session start ending the previous session, and the one-active-session rule;
+  - join, a second phone rejected, approve and deny;
+  - phone token enforcement;
+  - each timeout transition, with patched time, and finality of disconnected sessions;
+  - Take photo conflicts (409);
+  - phone upload state checks, idempotency, and cross-session rejection;
+  - retake replacing only the unconfirmed capture;
+  - accept creating a correctly ordered Photo, moving the file, deleting the capture file, and being idempotent;
+  - discard;
+  - unreviewed captures surviving a session end;
+  - QR SVG and join URL building, including the localhost warning and `HEIRLOOM_PHONE_BASE_URL`;
+  - phone responses containing no Item data.
+- [ ] **[User]** Do a manual device check on the laptop and the Pixel 10 (and another Android phone when available). Record the results, including the actual photo resolution and capture method, in the README, or give them to an agent to write up. Report problems for an agent to fix:
+  - flag setup and the insecure-context message;
+  - denied, then allowed, pairing;
+  - camera permission denial;
+  - screen lock and Wi-Fi drop leading to disconnect and a new session;
+  - laptop page refresh mid-capture;
+  - double-clicking **Take photo** and **Upload**;
+  - retakes;
+  - a 5-page document in order;
+  - a failed Drive upload then retry;
+  - legibility of small handwriting in the Drive original.
+- [x] Run `manage.py check`, the targeted tests, and the Black pre-commit hook.
 
 **Exit:** An operator can connect the phone once, catalogue and photograph an item from the laptop, and reliably see whether every photo was saved.
 
@@ -263,7 +380,7 @@ Put these in `archive/photos.py` (or similar) as plain functions that Phase 3 wi
 - [ ] Complete the agreed browsing, filtering, search, person/alias lookup, and text editing workflows.
 - [ ] Document running the app on Ubuntu over the LAN, including persistent database and staging storage, Drive configuration, HTTPS trust on the phone, startup, and shutdown. Defer Windows, Docker, and Raspberry Pi deployment.
 - [ ] Document the operator workflow, configuration, troubleshooting, and access boundaries in plain language.
-- [ ] Run an end-to-end rehearsal on the target network with representative non-sensitive documents; verify photo legibility, ordering, metadata, Drive access, and upload retry.
+- [ ] **[User]** Run an end-to-end rehearsal on the target network with representative non-sensitive documents; verify photo legibility, ordering, metadata, Drive access, and upload retry. Report issues for an agent to fix.
 - [ ] Address usability or reliability issues found in the rehearsal before digitising irreplaceable material.
 
 **Exit:** The household can start the app, capture and retrieve a document, and retry a failed upload using the documented procedure.

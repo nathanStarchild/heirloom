@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import capture_views, views
 
 app_name = "archive"
 
@@ -12,6 +12,70 @@ urlpatterns = [
     path("items/<int:pk>/photos/", views.photo_stage, name="photo_stage"),
     path("photos/<int:pk>/upload/", views.photo_upload, name="photo_upload"),
     path("photos/<int:pk>/file/", views.photo_file, name="photo_file"),
+    path(
+        "capture/session/start/",
+        capture_views.session_start,
+        name="capture_session_start",
+    ),
+    path("capture/session/", capture_views.session_state, name="capture_session"),
+    path(
+        "capture/session/<int:pk>/approve/",
+        capture_views.session_approve,
+        name="capture_session_approve",
+    ),
+    path(
+        "capture/session/<int:pk>/deny/",
+        capture_views.session_deny,
+        name="capture_session_deny",
+    ),
+    path(
+        "capture/session/<int:pk>/end/",
+        capture_views.session_end,
+        name="capture_session_end",
+    ),
+    path(
+        "capture/session/<int:pk>/qr.svg",
+        capture_views.session_qr,
+        name="capture_session_qr",
+    ),
+    path(
+        "items/<int:pk>/captures/", capture_views.capture_create, name="capture_create"
+    ),
+    path("captures/<uuid:pk>/file/", capture_views.capture_file, name="capture_file"),
+    path(
+        "captures/<uuid:pk>/accept/",
+        capture_views.capture_accept,
+        name="capture_accept",
+    ),
+    path(
+        "captures/<uuid:pk>/retake/",
+        capture_views.capture_retake,
+        name="capture_retake",
+    ),
+    path(
+        "captures/<uuid:pk>/discard/",
+        capture_views.capture_discard,
+        name="capture_discard",
+    ),
+    path("phone/poll/", capture_views.phone_poll, name="phone_poll"),
+    path("phone/status/", capture_views.phone_status, name="phone_status"),
+    path(
+        "phone/captures/<uuid:pk>/start/",
+        capture_views.phone_capture_start,
+        name="phone_capture_start",
+    ),
+    path(
+        "phone/captures/<uuid:pk>/upload/",
+        capture_views.phone_capture_upload,
+        name="phone_capture_upload",
+    ),
+    path(
+        "phone/captures/<uuid:pk>/error/",
+        capture_views.phone_capture_error,
+        name="phone_capture_error",
+    ),
+    path("phone/<str:join_token>/join/", capture_views.phone_join, name="phone_join"),
+    path("phone/<str:join_token>/", capture_views.phone_page, name="phone_page"),
     path("people/", views.person_list, name="person_list"),
     path("people/<int:pk>/", views.person_detail, name="person_detail"),
     path("people/<int:pk>/aliases/new/", views.alias_add, name="alias_add"),

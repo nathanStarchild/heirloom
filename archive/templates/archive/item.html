@@ -82,6 +82,60 @@
   <h2 class="card-header fs-6"><i class="bi bi-camera" aria-hidden="true"></i> Photos</h2>
   <div class="card-body">
     {% if item and not form %}
+    <div id="capture-panel" class="border rounded p-3 mb-3"
+         data-item="{{ item.pk }}"
+         data-state-url="{% url 'archive:capture_session' %}"
+         data-start-url="{% url 'archive:capture_session_start' %}"
+         data-create-url="{% url 'archive:capture_create' item.pk %}">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <i class="bi bi-phone" aria-hidden="true"></i>
+        <span class="fw-semibold">Phone camera</span>
+        <span id="cp-badge" class="badge text-bg-secondary">No phone connected</span>
+        <span id="cp-details" class="small text-body-secondary"></span>
+        <div class="ms-auto d-flex gap-2">
+          <button type="button" id="cp-start" class="btn btn-sm btn-outline-primary">Connect phone</button>
+          <button type="button" id="cp-end" class="btn btn-sm btn-outline-secondary d-none">End session</button>
+        </div>
+      </div>
+      <div id="cp-camera-error" class="small text-danger mt-2 d-none"></div>
+      <div id="cp-join" class="d-none mt-3">
+        <div class="d-flex flex-wrap gap-3 align-items-start">
+          <img id="cp-qr" alt="QR code to join from the phone" width="180" height="180" class="border rounded bg-white">
+          <div>
+            <p class="mb-1">Scan this code with the phone, or open:</p>
+            <p class="mb-2"><code id="cp-join-url" class="user-select-all text-break"></code></p>
+            <div id="cp-warning" class="alert alert-warning small d-none mb-0" role="alert">
+              This address only works on this laptop, so the phone cannot use it. Either open the app on the laptop at its LAN address (for example <code>http://192.168.1.20:8000</code>) instead of <code>localhost</code>, or set <code>HEIRLOOM_PHONE_BASE_URL</code> and restart the server.
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="cp-request" class="d-none mt-3">
+        <p class="mb-2">A phone wants to join: <span id="cp-user-agent" class="small text-body-secondary"></span></p>
+        <button type="button" id="cp-allow" class="btn btn-sm btn-success">Allow</button>
+        <button type="button" id="cp-deny" class="btn btn-sm btn-outline-danger">Deny</button>
+      </div>
+      <div id="cp-take-row" class="d-none mt-3">
+        <button type="button" id="cp-take" class="btn btn-primary" disabled><i class="bi bi-camera" aria-hidden="true"></i> Take photo</button>
+        <span id="cp-waiting" class="d-none text-body-secondary">Waiting for phone…</span>
+      </div>
+      <div id="cp-failed" class="alert alert-danger small d-none mt-3 mb-0" role="alert"></div>
+      <div id="cp-review" class="d-none mt-3">
+        <img id="cp-review-image" alt="Photo awaiting review" class="img-fluid rounded border mb-2" style="max-height: 28rem;">
+        <p id="cp-review-meta" class="small mb-1"></p>
+        <p id="cp-review-warning" class="small text-warning-emphasis d-none">This photo was grabbed from the camera preview, so it is lower quality. Check the phone's camera support before relying on it.</p>
+        <div class="row g-2 align-items-center">
+          <div class="col-sm">
+            <input type="text" id="cp-title" class="form-control" maxlength="200" placeholder="Photo title (optional)" aria-label="Photo title">
+          </div>
+          <div class="col-sm-auto d-flex gap-2">
+            <button type="button" id="cp-accept" class="btn btn-primary"><i class="bi bi-cloud-upload" aria-hidden="true"></i> Upload</button>
+            <button type="button" id="cp-retake" class="btn btn-outline-secondary">Retake</button>
+            <button type="button" id="cp-discard" class="btn btn-outline-danger">Discard</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <form method="post" action="{% url 'archive:photo_stage' item.pk %}" enctype="multipart/form-data" class="row g-2 align-items-center mb-3">
       {% csrf_token %}
       <div class="col-sm">
@@ -93,7 +147,7 @@
     </form>
     <ul class="list-unstyled mb-0" id="photo-list">
       {% for photo in item.photos.all %}
-      <li class="mb-3" data-photo data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}">
+      <li class="mb-3" data-photo data-photo-id="{{ photo.pk }}" data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}">
         <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
           <span class="badge" data-badge>{{ photo.get_status_display }}</span>
           <span>{{ photo.title|default:photo.original_filename }}</span>
@@ -104,9 +158,21 @@
         <img src="{% url 'archive:photo_file' photo.pk %}" loading="lazy" class="img-fluid rounded border" alt="{{ photo.title|default:photo.original_filename }}">
       </li>
       {% empty %}
-      <li class="text-body-secondary">No photos yet.</li>
+      <li class="text-body-secondary" id="no-photos">No photos yet.</li>
       {% endfor %}
     </ul>
+    <template id="photo-template">
+      <li class="mb-3" data-photo data-status="pending">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+          <span class="badge" data-badge></span>
+          <span data-name></span>
+          <a class="small d-none" data-drive-link href="#" target="_blank" rel="noopener">Open in Drive</a>
+          <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-retry>Retry</button>
+        </div>
+        <div class="small text-danger" data-error></div>
+        <img loading="lazy" class="img-fluid rounded border" alt="" data-image>
+      </li>
+    </template>
     {% else %}
     <span class="text-body-secondary">Save the item before adding photos.</span>
     {% endif %}
@@ -119,6 +185,7 @@
 <script src="{% static 'archive/js/picker.js' %}"></script>
 <script>initPickers();</script>
 {% elif item %}
+<script src="{% static 'archive/js/capture.js' %}" defer></script>
 <script>
   (function () {
     const BADGES = {
@@ -160,7 +227,7 @@
       }
     }
 
-    $("#photo-list [data-retry]").on("click", function () {
+    $("#photo-list").on("click", "[data-retry]", function () {
       upload($(this).closest("[data-photo]"));
     });
     $("#photo-list [data-photo]").each(function () {
@@ -171,12 +238,42 @@
       });
     });
 
-    // Upload pending photos one at a time.
-    (async function () {
-      for (const li of $("#photo-list [data-photo][data-status='pending']").get()) {
-        await upload($(li));
+    // Upload pending photos one at a time; photos added later join the queue.
+    const queue = [];
+    let draining = false;
+    async function drain() {
+      if (draining) {
+        return;
       }
-    })();
+      draining = true;
+      while (queue.length) {
+        await upload(queue.shift());
+      }
+      draining = false;
+    }
+    function enqueue($li) {
+      queue.push($li);
+      drain();
+    }
+
+    // Used by capture.js when an accepted capture becomes a photo.
+    window.addPhotoToList = function (photo) {
+      if ($(`#photo-list [data-photo-id='${photo.id}']`).length) {
+        return;
+      }
+      const $li = $(document.getElementById("photo-template").content.firstElementChild.cloneNode(true));
+      $li.attr({ "data-photo-id": photo.id, "data-upload-url": photo.upload_url });
+      $li.find("[data-name]").text(photo.name);
+      $li.find("[data-image]").attr({ src: photo.file_url, alt: photo.name });
+      $("#no-photos").remove();
+      $("#photo-list").append($li);
+      render($li, photo);
+      enqueue($li);
+    };
+
+    $("#photo-list [data-photo][data-status='pending']").each(function () {
+      enqueue($(this));
+    });
   })();
 </script>
 {% endif %}

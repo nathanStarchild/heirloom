@@ -113,3 +113,32 @@ class GoogleDriveTests(SimpleTestCase):
         with self.assertRaises(ImproperlyConfigured) as cm:
             env.get_google_drive({"GOOGLE_DRIVE_REFRESH_TOKEN": "supersecret"})
         self.assertNotIn("supersecret", str(cm.exception))
+
+
+class PhoneBaseUrlTests(SimpleTestCase):
+    def test_unset_is_empty(self):
+        self.assertEqual(env.get_phone_base_url({}), "")
+        self.assertEqual(env.get_phone_base_url({"HEIRLOOM_PHONE_BASE_URL": " "}), "")
+
+    def test_valid_values(self):
+        for raw, expected in (
+            ("http://192.168.1.20:8000", "http://192.168.1.20:8000"),
+            ("https://laptop.local/", "https://laptop.local"),
+            ("http://[::1]:8000", "http://[::1]:8000"),
+        ):
+            self.assertEqual(
+                env.get_phone_base_url({"HEIRLOOM_PHONE_BASE_URL": raw}), expected
+            )
+
+    def test_invalid_values(self):
+        for raw in (
+            "192.168.1.20:8000",
+            "ftp://192.168.1.20",
+            "http://192.168.1.20:8000/app",
+            "http://192.168.1.20:99999",
+            "http://host?x=1",
+            "http://user:pw@host",
+            "http://",
+        ):
+            with self.assertRaises(ImproperlyConfigured, msg=raw):
+                env.get_phone_base_url({"HEIRLOOM_PHONE_BASE_URL": raw})

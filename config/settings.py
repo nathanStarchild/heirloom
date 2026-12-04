@@ -96,6 +96,9 @@ HEIRLOOM_STAGING_DIR = env.get_path(
     "HEIRLOOM_STAGING_DIR", BASE_DIR / "staging", BASE_DIR
 )
 
+# Optional origin for the phone join URL, e.g. http://192.168.1.20:8000
+HEIRLOOM_PHONE_BASE_URL = env.get_phone_base_url()
+
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
