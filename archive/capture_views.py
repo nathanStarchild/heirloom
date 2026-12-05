@@ -174,6 +174,7 @@ def _photo_response_json(photo):
     data.update(
         name=photo.title or photo.original_filename,
         upload_url=reverse("archive:photo_upload", args=[photo.pk]),
+        delete_url=reverse("archive:photo_delete", args=[photo.pk]),
         file_url=reverse("archive:photo_file", args=[photo.pk]),
     )
     return data

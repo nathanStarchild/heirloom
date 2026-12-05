@@ -80,7 +80,9 @@ pending, uploading, uploaded or failed (with the error and a **Retry** button).
   response never creates a second copy.
 - After an outage or crash, run `python manage.py upload_pending` to upload every
   pending, failed and stale (over 15 minutes) uploading photo.
-- The app never deletes, trashes or re-shares anything in Drive.
+- The app never permanently deletes or re-shares anything in Drive. The only
+  exception to keeping files is **Delete** on a photo: its Drive copy moves to
+  Drive's trash, where it can be restored for 30 days.
 
 The Python code in `archive/photos.py` (`stage_photo`, `upload_photo`) is the
 shared service; `archive/drive.py` is the only module that imports Google

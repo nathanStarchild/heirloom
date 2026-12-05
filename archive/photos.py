@@ -26,17 +26,22 @@ from .drive import (
     TransportError,
     get_drive_client,
 )
-from .models import Item, Photo
+from .models import Capture, Item, Photo
 
 logger = logging.getLogger(__name__)
 
 STALE_UPLOAD_MINUTES = 15
 MAX_NAME_LENGTH = 150
 CONTROL_OR_SLASH = re.compile(r"[\x00-\x1f\x7f/\\]")
+DRIVE_ERRORS = (DriveNotConfigured, HttpError, RefreshError, TransportError, OSError)
 
 
 class PhotoStagingError(ValueError):
     """The uploaded file cannot be staged; the message is safe to show."""
+
+
+class PhotoDeleteError(Exception):
+    """The photo cannot be deleted right now; the message is safe to show."""
 
 
 def _extension(filename, content_type=""):
@@ -176,7 +181,7 @@ def _ensure_file_id(photo, client):
         photo.refresh_from_db(fields=["drive_file_id"])
 
 
-def _describe_error(error):
+def _describe_error(error, action="uploading"):
     if isinstance(error, DriveNotConfigured):
         return str(error)
     if isinstance(error, RefreshError):
@@ -189,7 +194,36 @@ def _describe_error(error):
         return f"Google Drive returned an error (HTTP {status}). Try again later."
     if isinstance(error, (TransportError, OSError)):
         return "Could not reach Google Drive. Check the connection and retry."
-    return "Unexpected error while uploading; see the server log."
+    return f"Unexpected error while {action}; see the server log."
+
+
+def delete_photo(photo, client=None):
+    """Remove a photo from its item. A copy in Drive is moved to Drive's trash.
+
+    Deleting a photo that is already gone does nothing. If Drive cannot be
+    reached the photo is kept and the error propagates.
+    """
+    stale = timezone.now() - timedelta(minutes=STALE_UPLOAD_MINUTES)
+    # The transaction holds SQLite's write lock, so an upload cannot claim the
+    # photo while its Drive copy is being trashed.
+    with transaction.atomic():
+        photo = Photo.objects.filter(pk=photo.pk).first()
+        if photo is None:
+            return
+        if photo.status == Photo.Status.UPLOADING and (
+            photo.upload_started_at is None or photo.upload_started_at >= stale
+        ):
+            raise PhotoDeleteError(
+                "This photo is uploading. Try again when the upload finishes."
+            )
+        # A failed upload may have reached Drive, so trash any known file ID.
+        if photo.drive_file_id:
+            (client or get_drive_client()).trash_file(photo.drive_file_id)
+        Capture.objects.filter(photo=photo).delete()
+        staged = Path(photo.staged_file.path) if photo.staged_file else None
+        photo.delete()
+        if staged is not None:
+            transaction.on_commit(lambda: staged.unlink(missing_ok=True))
 
 
 def upload_photo(photo, client=None):

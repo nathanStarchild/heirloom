@@ -34,7 +34,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from . import context_processors, drive
-from .dates import date_bounds, format_partial_date, validate_partial_date
+from .dates import (
+    date_bounds,
+    date_range_bounds,
+    format_date_range,
+    format_partial_date,
+    validate_partial_date,
+)
 from .forms import ItemForm
 from . import photos
 from .management.commands import backup_database
@@ -99,6 +105,52 @@ class DateBoundsTests(SimpleTestCase):
         self.assertEqual(format_partial_date(1950, 3, 4), "1950-03-04")
 
 
+class DateRangeTests(SimpleTestCase):
+    BLANK = (None, None, None)
+
+    def test_bounds_span_start_to_end(self):
+        cases = [
+            ((1900, None, None), (1908, None, None), "1900-01-01", "1908-12-31"),
+            ((1923, 1, None), (1923, 6, None), "1923-01-01", "1923-06-30"),
+            ((1923, 1, 5), (1923, 2, None), "1923-01-05", "1923-02-28"),
+            ((1950, None, None), self.BLANK, "1950-01-01", "1950-12-31"),
+        ]
+        for start, end, earliest, latest in cases:
+            with self.subTest(start=start, end=end):
+                self.assertEqual(
+                    date_range_bounds(start, end),
+                    (
+                        datetime.date.fromisoformat(earliest),
+                        datetime.date.fromisoformat(latest),
+                    ),
+                )
+        self.assertEqual(date_range_bounds(self.BLANK, self.BLANK), (None, None))
+
+    def test_invalid_ranges(self):
+        for start, end in [
+            (self.BLANK, (1908, None, None)),
+            ((1908, None, None), (1900, None, None)),
+            ((1908, None, None), (1908, None, None)),
+            ((1923, None, None), (1923, 6, None)),
+            ((1923, 6, None), (1923, 6, 30)),
+            ((1923, 6, None), (1923, 13, None)),
+            ((1923, 6, None), (None, 7, None)),
+        ]:
+            with self.subTest(start=start, end=end):
+                with self.assertRaises(ValidationError):
+                    date_range_bounds(start, end)
+
+    def test_format(self):
+        self.assertEqual(
+            format_date_range((1900, None, None), (1908, None, None)), "1900 – 1908"
+        )
+        self.assertEqual(
+            format_date_range((1923, 1, None), (1923, 6, None)), "1923-01 – 1923-06"
+        )
+        self.assertEqual(format_date_range((1923, 1, None), self.BLANK), "1923-01")
+        self.assertEqual(format_date_range(self.BLANK, self.BLANK), "")
+
+
 class ItemTestCase(TestCase):
     def setUp(self):
         self.anna = Person.objects.create(first_name="Anna", last_name="Smith")
@@ -157,8 +209,41 @@ class ItemDateTests(ItemTestCase):
             item.save()
         self.assertFalse(Item.objects.exists())
 
+    def test_range_bounds_and_display(self):
+        item = self.make_item(
+            date_year=1900,
+            date_end_year=1908,
+            associated_date_year=1923,
+            associated_date_month=1,
+            associated_date_end_year=1923,
+            associated_date_end_month=6,
+        )
+        item.refresh_from_db()
+        self.assertEqual(
+            (item.date_earliest, item.date_latest),
+            (datetime.date(1900, 1, 1), datetime.date(1908, 12, 31)),
+        )
+        self.assertEqual(item.associated_date_latest, datetime.date(1923, 6, 30))
+        self.assertEqual(item.display_date, "1900 – 1908")
+        self.assertEqual(item.display_associated_date, "1923-01 – 1923-06")
+        item.date_end_year = None
+        item.save(update_fields=["date_end_year"])
+        item.refresh_from_db()
+        self.assertEqual(item.date_latest, datetime.date(1900, 12, 31))
+
+    def test_invalid_range_reported_on_end_year(self):
+        item = Item(title="x", person=self.anna, date_year=1908, date_end_year=1900)
+        with self.assertRaises(ValidationError) as caught:
+            item.full_clean()
+        self.assertEqual(list(caught.exception.message_dict), ["date_end_year"])
+        with self.assertRaises(ValidationError):
+            item.save_with_people()
+        self.assertFalse(Item.objects.exists())
+
     def test_bulk_paths(self):
         item = self.make_item(date_year=1950)
+        with self.assertRaises(ValueError):
+            Item.objects.update(date_end_year=1960)
         with self.assertRaises(ValueError):
             Item.objects.update(date_year=1960)
         with self.assertRaises(ValueError):
@@ -303,6 +388,12 @@ class BaseTemplateTests(TestCase):
         self.assertContains(response, 'name="csrf-token"')
         self.assertContains(response, 'id="django-messages"')
         self.assertIn("csrftoken", response.cookies)
+
+    def test_navbar_links_to_new_item(self):
+        response = self.client.get(reverse("archive:person_list"))
+        self.assertContains(
+            response, f'href="{reverse("archive:item_create")}"', count=1
+        )
 
     def test_shared_assets_are_linked_and_present(self):
         response = self.client.get(reverse("archive:home"))
@@ -907,6 +998,39 @@ class PartialDateWorkflowTests(ItemTestCase):
         missed = self.client.get(reverse("archive:home"), {"date_to": "1955"})
         self.assertEqual(list(missed.context["page"].object_list), [])
 
+    def test_date_range_through_the_form_and_search(self):
+        response = self.post_item(
+            date_year=1923, date_month=1, date_end_year=1923, date_end_month=6
+        )
+        item = Item.objects.get(pk=response.url.split("/")[-2])
+        self.assertEqual(item.display_date, "1923-01 – 1923-06")
+        page = self.client.get(item.get_absolute_url())
+        self.assertContains(page, "1923-01 – 1923-06")
+        for query, found in [
+            ({"date_from": "1923-05"}, [item]),
+            ({"date_to": "1922"}, []),
+            ({"date_from": "1923-07"}, []),
+        ]:
+            with self.subTest(query=query):
+                result = self.client.get(reverse("archive:home"), query)
+                self.assertEqual(list(result.context["page"].object_list), found)
+        edit = self.client.get(reverse("archive:item_edit", args=[item.pk]))
+        # Only the unused associated date keeps its end row hidden.
+        self.assertContains(edit, 'd-none" data-date-end>', count=1)
+
+    def test_invalid_range_shows_error_and_keeps_end_visible(self):
+        response = self.post_item(date_year=1908, date_end_year=1900)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("date_end_year", response.context["form"].errors)
+        self.assertContains(response, "The end date must be after the start date.")
+        self.assertContains(response, 'class="row g-2 mt-0" data-date-end>')
+        self.assertFalse(Item.objects.exists())
+
+    def test_new_item_hides_end_date_until_requested(self):
+        response = self.client.get(reverse("archive:item_create"))
+        self.assertContains(response, 'd-none" data-date-end>', count=2)
+        self.assertContains(response, "data-date-end-add><i", count=2)
+
 
 def http_error(status):
     return drive.HttpError(mock.Mock(status=status), b"{}")
@@ -962,6 +1086,19 @@ class DriveClientTests(SimpleTestCase):
         self.client.create_folder("f", "Name", "root", {"role": "x"})
         body = self.files.create.call_args.kwargs["body"]
         self.assertEqual(body["appProperties"], {"role": "x"})
+
+    def test_trash_file(self):
+        self.client.trash_file("f")
+        self.files.update.assert_called_once_with(
+            fileId="f", body={"trashed": True}, fields="id,trashed"
+        )
+
+    def test_trash_file_ignores_missing_file(self):
+        self.files.update.return_value.execute.side_effect = http_error(404)
+        self.client.trash_file("f")
+        self.files.update.return_value.execute.side_effect = http_error(500)
+        with self.assertRaises(drive.HttpError):
+            self.client.trash_file("f")
 
     def test_find_files_builds_quoted_query(self):
         self.files.list.return_value.execute.return_value = {"files": [{"id": "a"}]}
@@ -1039,8 +1176,11 @@ class GetDriveClientTests(SimpleTestCase):
         code = "\n".join(
             line for line in source.splitlines() if not line.lstrip().startswith("#")
         )
-        for forbidden in (".delete(", ".trash", "permissions(", ".emptyTrash"):
+        for forbidden in (".delete(", "permissions(", ".emptyTrash"):
             self.assertNotIn(forbidden, code)
+        # Trashing is only allowed in trash_file, for photos the operator deletes.
+        self.assertEqual(code.count('"trashed": True'), 1)
+        self.assertEqual(code.count(".update("), 1)
 
 
 CLIENT_ONLY = {
@@ -1181,6 +1321,12 @@ class FakeDriveClient:
         if self.lose_response:
             raise OSError("connection lost")
         return self.files[file_id]
+
+    def trash_file(self, file_id):
+        if self.fail_upload:
+            raise self.fail_upload
+        if file_id in self.files:
+            self.files[file_id]["trashed"] = True
 
     def open_media(self, file_id):
         return mock.Mock(
@@ -1518,6 +1664,86 @@ class PhotoViewTests(PhotoTestCase):
     @property
     def client_http(self):
         return Client()
+
+
+class DeletePhotoTests(PhotoTestCase):
+    def delete(self, photo):
+        with (
+            mock.patch.object(photos, "get_drive_client", return_value=self.client),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            return Client().post(reverse("archive:photo_delete", args=[photo.pk]))
+
+    def test_pending_photo_and_staged_file_removed_without_drive(self):
+        photo = self.stage()
+        with mock.patch.object(photos, "get_drive_client") as get_client:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = Client().post(
+                    reverse("archive:photo_delete", args=[photo.pk])
+                )
+        self.assertEqual(response.json(), {"deleted": photo.pk})
+        get_client.assert_not_called()
+        self.assertFalse(Photo.objects.exists())
+        self.assertEqual(self.staged_names(), [])
+
+    def test_uploaded_photo_is_trashed_in_drive(self):
+        photo = photos.upload_photo(self.stage(), self.client)
+        self.assertEqual(self.delete(photo).status_code, 200)
+        self.assertTrue(self.client.files[photo.drive_file_id]["trashed"])
+        self.assertFalse(Photo.objects.exists())
+        self.assertEqual(self.delete(photo).status_code, 404)
+        photos.delete_photo(photo)  # Already gone: nothing to do.
+
+    def test_failed_upload_that_reached_drive_is_trashed(self):
+        self.client.lose_response = True
+        with self.assertLogs("archive.photos", level="ERROR"):
+            photo = photos.upload_photo(self.stage(), self.client)
+        self.assertEqual(photo.status, Photo.Status.FAILED)
+        self.assertEqual(self.delete(photo).status_code, 200)
+        self.assertTrue(self.client.files[photo.drive_file_id]["trashed"])
+
+    def test_drive_failure_keeps_photo(self):
+        photo = photos.upload_photo(self.stage(), self.client)
+        self.client.fail_upload = OSError("offline")
+        with self.assertLogs("archive.views", level="ERROR"):
+            response = self.delete(photo)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("not deleted", response.json()["error"])
+        self.assertIn("Could not reach Google Drive", response.json()["error"])
+        self.assertTrue(Photo.objects.filter(pk=photo.pk).exists())
+        self.assertFalse(self.client.files[photo.drive_file_id]["trashed"])
+
+    def test_refused_while_uploading_unless_stale(self):
+        photo = self.stage()
+        Photo.objects.filter(pk=photo.pk).update(
+            status=Photo.Status.UPLOADING, upload_started_at=timezone.now()
+        )
+        response = self.delete(photo)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("uploading", response.json()["error"])
+        self.assertEqual(self.staged_names(), [photo.staged_file.name])
+        Photo.objects.filter(pk=photo.pk).update(
+            upload_started_at=timezone.now()
+            - datetime.timedelta(minutes=photos.STALE_UPLOAD_MINUTES + 1)
+        )
+        self.assertEqual(self.delete(photo).status_code, 200)
+
+    def test_upload_racing_a_delete_is_404(self):
+        photo = self.stage()
+        with mock.patch("archive.views.upload_photo", side_effect=Photo.DoesNotExist):
+            response = Client().post(reverse("archive:photo_upload", args=[photo.pk]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_item_page_has_delete_button(self):
+        photo = self.stage()
+        response = Client().get(self.item.get_absolute_url())
+        self.assertContains(response, reverse("archive:photo_delete", args=[photo.pk]))
+        self.assertContains(response, "data-delete")
+
+    def test_requires_post(self):
+        photo = self.stage()
+        response = Client().get(reverse("archive:photo_delete", args=[photo.pk]))
+        self.assertEqual(response.status_code, 405)
 
 
 class UploadPendingCommandTests(PhotoTestCase):

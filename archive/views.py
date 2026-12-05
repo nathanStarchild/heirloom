@@ -32,7 +32,16 @@ from .models import (
     Person,
     Photo,
 )
-from .photos import PhotoStagingError, pending_photos, stage_photo, upload_photo
+from .photos import (
+    DRIVE_ERRORS,
+    PhotoDeleteError,
+    PhotoStagingError,
+    _describe_error,
+    delete_photo,
+    pending_photos,
+    stage_photo,
+    upload_photo,
+)
 
 SEARCH_LIMIT = 20
 MATCH_LIMIT = 10
@@ -357,7 +366,26 @@ def _photo_json(photo):
 @require_POST
 def photo_upload(request, pk):
     photo = get_object_or_404(Photo.objects.select_related("item"), pk=pk)
-    return JsonResponse(_photo_json(upload_photo(photo)))
+    try:
+        return JsonResponse(_photo_json(upload_photo(photo)))
+    except Photo.DoesNotExist:
+        raise Http404("This photo has been deleted.")
+
+
+@require_POST
+def photo_delete(request, pk):
+    photo = get_object_or_404(Photo, pk=pk)
+    try:
+        delete_photo(photo)
+    except PhotoDeleteError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+    except DRIVE_ERRORS as error:
+        logger.exception("Could not trash photo %s in Drive", photo.pk)
+        message = _describe_error(error, "deleting")
+        return JsonResponse(
+            {"error": f"The photo was not deleted. {message}"}, status=502
+        )
+    return JsonResponse({"deleted": photo.pk})
 
 
 @require_GET

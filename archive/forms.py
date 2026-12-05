@@ -61,6 +61,21 @@ class PickerSelectMultiple(PickerMixin, forms.SelectMultiple):
 
 def _date_widgets(prefix):
     return {
+        **_partial_date_widgets(prefix),
+        **_partial_date_widgets(f"{prefix}_end"),
+    }
+
+
+def _date_labels(prefix):
+    return {
+        f"{prefix}{end}_{part}": f"{label}{part}".capitalize()
+        for end, label in (("", ""), ("_end", "end "))
+        for part in ("year", "month", "day")
+    }
+
+
+def _partial_date_widgets(prefix):
+    return {
         f"{prefix}_year": forms.NumberInput(
             attrs={"min": 1, "max": 9999, "placeholder": "YYYY"}
         ),
@@ -83,9 +98,15 @@ class ItemForm(forms.ModelForm):
             "date_year",
             "date_month",
             "date_day",
+            "date_end_year",
+            "date_end_month",
+            "date_end_day",
             "associated_date_year",
             "associated_date_month",
             "associated_date_day",
+            "associated_date_end_year",
+            "associated_date_end_month",
+            "associated_date_end_day",
             "document_type",
             "languages",
             "locations",
@@ -97,12 +118,8 @@ class ItemForm(forms.ModelForm):
         labels = {
             "person": "Primary person",
             "associated_people": "Associated people",
-            "date_year": "Year",
-            "date_month": "Month",
-            "date_day": "Day",
-            "associated_date_year": "Year",
-            "associated_date_month": "Month",
-            "associated_date_day": "Day",
+            **_date_labels("date"),
+            **_date_labels("associated_date"),
             "locations": "Locations",
         }
         widgets = {

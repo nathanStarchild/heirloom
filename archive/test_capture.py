@@ -483,6 +483,18 @@ class ReviewTests(CaptureTestCase):
         self.assertEqual(first, second)
         self.assertEqual(Photo.objects.count(), 1)
 
+    def test_deleting_accepted_photo_removes_its_capture(self):
+        self.connect()
+        capture = self.take()
+        photo = self.accept(capture).json()["photo"]
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.laptop.post(photo["delete_url"])
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Capture.objects.filter(pk=capture.pk).exists())
+        self.assertEqual(list(self.staging.glob("*.*")), [])
+        next_capture = self.take()
+        self.assertEqual(next_capture.status, Capture.Status.RECEIVED)
+
     def test_accepted_photo_uploads_through_existing_endpoint(self):
         self.connect()
         capture = self.take()

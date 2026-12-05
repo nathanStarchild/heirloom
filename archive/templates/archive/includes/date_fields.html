@@ -1,9 +1,20 @@
-<fieldset class="mb-3">
+{% with has_end=end_year.value|default:end_month.value|default:end_day.value|default:end_year.errors %}
+<fieldset class="mb-3" data-date-range>
   <legend class="form-label fs-6 mb-1">{{ legend }}</legend>
   <div class="row g-2">
     <div class="col-4 col-md-3">{{ year.as_field_group }}</div>
     <div class="col-4 col-md-2">{{ month.as_field_group }}</div>
     <div class="col-4 col-md-2">{{ day.as_field_group }}</div>
   </div>
-  <div class="form-text mt-0">Leave blank if unknown. Enter a year, a year and month, or a full date.{% if help %} {{ help }}{% endif %}</div>
+  <div class="row g-2 mt-0{% if not has_end %} d-none{% endif %}" data-date-end>
+    <div class="col-4 col-md-3">{{ end_year.as_field_group }}</div>
+    <div class="col-4 col-md-2">{{ end_month.as_field_group }}</div>
+    <div class="col-4 col-md-2">{{ end_day.as_field_group }}</div>
+    <div class="col-12">
+      <button type="button" class="btn btn-sm btn-link px-0" data-date-end-remove><i class="bi bi-x-lg" aria-hidden="true"></i> Remove end date</button>
+    </div>
+  </div>
+  <button type="button" class="btn btn-sm btn-link px-0{% if has_end %} d-none{% endif %}" data-date-end-add><i class="bi bi-arrow-left-right" aria-hidden="true"></i> Add end date for a range</button>
+  <div class="form-text mt-0">Leave blank if unknown. Enter a year, a year and month, or a full date. If unsure, add an end date for a range, such as 1900 to 1908.{% if help %} {{ help }}{% endif %}</div>
 </fieldset>
+{% endwith %}

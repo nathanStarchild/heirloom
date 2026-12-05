@@ -22,8 +22,8 @@
         <div class="col-md-6">{{ form.languages.as_field_group }}</div>
       </div>
       {{ form.locations.as_field_group }}
-      {% include "archive/includes/date_fields.html" with legend="Document date" year=form.date_year month=form.date_month day=form.date_day %}
-      {% include "archive/includes/date_fields.html" with legend="Associated date" year=form.associated_date_year month=form.associated_date_month day=form.associated_date_day help="For example, the date of the original behind a certified copy." %}
+      {% include "archive/includes/date_fields.html" with legend="Document date" year=form.date_year month=form.date_month day=form.date_day end_year=form.date_end_year end_month=form.date_end_month end_day=form.date_end_day %}
+      {% include "archive/includes/date_fields.html" with legend="Associated date" year=form.associated_date_year month=form.associated_date_month day=form.associated_date_day end_year=form.associated_date_end_year end_month=form.associated_date_end_month end_day=form.associated_date_end_day help="For example, the date of the original behind a certified copy." %}
       {{ form.transcription.as_field_group }}
       {{ form.translation.as_field_group }}
       {{ form.notes.as_field_group }}
@@ -94,12 +94,13 @@
     </form>
     <ul class="list-unstyled mb-0" id="photo-list">
       {% for photo in item.photos.all %}
-      <li class="mb-3" data-photo data-photo-id="{{ photo.pk }}" data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}">
+      <li class="mb-3" data-photo data-photo-id="{{ photo.pk }}" data-status="{{ photo.status }}" data-upload-url="{% url 'archive:photo_upload' photo.pk %}" data-delete-url="{% url 'archive:photo_delete' photo.pk %}">
         <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
           <span class="badge" data-badge>{{ photo.get_status_display }}</span>
           <span>{{ photo.title|default:photo.original_filename }}</span>
           <a class="small{% if not photo.drive_url %} d-none{% endif %}" data-drive-link href="{{ photo.drive_url }}" target="_blank" rel="noopener">Open in Drive</a>
           <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-retry>Retry</button>
+          <button type="button" class="btn btn-sm btn-outline-danger ms-auto" data-delete title="Delete photo"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>
         </div>
         <div class="small text-danger" data-error>{{ photo.upload_error }}</div>
         <img src="{% url 'archive:photo_file' photo.pk %}" loading="lazy" class="img-fluid rounded border" alt="{{ photo.title|default:photo.original_filename }}">
@@ -115,6 +116,7 @@
           <span data-name></span>
           <a class="small d-none" data-drive-link href="#" target="_blank" rel="noopener">Open in Drive</a>
           <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-retry>Retry</button>
+          <button type="button" class="btn btn-sm btn-outline-danger ms-auto" data-delete title="Delete photo"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>
         </div>
         <div class="small text-danger" data-error></div>
         <img loading="lazy" class="img-fluid rounded border" alt="" data-image>
@@ -130,7 +132,24 @@
 {% block inline_js %}
 {% if form %}
 <script src="{% versioned_static 'archive/js/picker.js' %}"></script>
-<script>initPickers();</script>
+<script>
+  initPickers();
+  $("[data-date-range]").each(function () {
+    const $fieldset = $(this);
+    const $end = $fieldset.find("[data-date-end]");
+    const $add = $fieldset.find("[data-date-end-add]");
+    $add.on("click", function () {
+      $end.removeClass("d-none");
+      $add.addClass("d-none");
+      $end.find("input").first().trigger("focus");
+    });
+    $fieldset.find("[data-date-end-remove]").on("click", function () {
+      $end.find("input").val("");
+      $end.addClass("d-none");
+      $add.removeClass("d-none").trigger("focus");
+    });
+  });
+</script>
 {% elif item %}
 <script src="{% versioned_static 'archive/js/capture.js' %}" defer></script>
 <script>
@@ -150,12 +169,17 @@
         .text(LABELS[result.status] || result.status);
       $li.find("[data-error]").text(result.upload_error || "");
       $li.find("[data-retry]").toggleClass("d-none", result.status !== "failed");
+      // Deleting is refused while an upload is running.
+      $li.find("[data-delete]").prop("disabled", result.status === "uploading");
       $li.find("[data-drive-link]")
         .toggleClass("d-none", !result.drive_url)
         .attr("href", result.drive_url || "#");
     }
 
     async function upload($li) {
+      if (!$li.closest("body").length) {
+        return;  // Deleted while waiting in the queue.
+      }
       render($li, { status: "uploading" });
       let result;
       try {
@@ -176,6 +200,36 @@
 
     $("#photo-list").on("click", "[data-retry]", function () {
       upload($(this).closest("[data-photo]"));
+    });
+    $("#photo-list").on("click", "[data-delete]", async function () {
+      const $button = $(this);
+      const $li = $button.closest("[data-photo]");
+      const question = $li.attr("data-status") === "uploaded"
+        ? "Delete this photo? Its copy in Google Drive will be moved to Drive's trash, where it can be restored for 30 days."
+        : "Delete this photo? It has not been uploaded, so it cannot be recovered.";
+      if (!window.confirm(question)) {
+        return;
+      }
+      $button.prop("disabled", true);
+      let result;
+      try {
+        result = await fetchJSON($li.attr("data-delete-url"), { method: "POST" });
+      } catch (error) {
+        $button.prop("disabled", false);
+        return;
+      }
+      if (!result.ok && result.status !== 404) {
+        if (result.data && result.data.error) {
+          showMessage(result.data.error, "error");
+        }
+        $button.prop("disabled", $li.attr("data-status") === "uploading");
+        return;
+      }
+      $li.remove();
+      if (!$("#photo-list [data-photo]").length) {
+        $("#photo-list").append('<li class="text-body-secondary" id="no-photos">No photos yet.</li>');
+      }
+      showMessage("Photo deleted.", "success");
     });
     $("#photo-list [data-photo]").each(function () {
       render($(this), {
@@ -209,7 +263,11 @@
         return;
       }
       const $li = $(document.getElementById("photo-template").content.firstElementChild.cloneNode(true));
-      $li.attr({ "data-photo-id": photo.id, "data-upload-url": photo.upload_url });
+      $li.attr({
+        "data-photo-id": photo.id,
+        "data-upload-url": photo.upload_url,
+        "data-delete-url": photo.delete_url,
+      });
       $li.find("[data-name]").text(photo.name);
       $li.find("[data-image]").attr({ src: photo.file_url, alt: photo.name });
       $("#no-photos").remove();

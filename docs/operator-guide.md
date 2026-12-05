@@ -34,7 +34,9 @@ Someone comfortable with computers does this once.
 3. Add other people who appear in the document under **Associated people**.
    An item needs at least one person.
 4. Fill in whatever else you know, such as the date, type, language and notes.
-   Partial dates are fine, for example only a year.
+   Partial dates are fine, for example only a year. If you are unsure of the
+   date, click **Add end date for a range** and enter, for example, 1900 to
+   1908, or 1923 month 1 to 1923 month 6.
 5. Click **Save**.
 
 ## 4. Connecting the phone and photographing pages
@@ -54,6 +56,10 @@ Someone comfortable with computers does this once.
 6. Photograph the pages in order, first page first. Photos are numbered in the
    order you upload them.
 7. Keep the phone screen on and awake while you work.
+8. If you upload a photo by mistake, click **Delete** beside it in the photo
+   list and confirm. An uploaded photo goes to Google Drive's trash, where it
+   can be restored for 30 days. A photo that has not uploaded yet is gone for
+   good. You cannot delete a photo while it is uploading; wait a moment.
 
 ## 5. Checking that everything uploaded
 

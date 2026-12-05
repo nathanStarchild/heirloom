@@ -1,8 +1,10 @@
 """Thin wrapper around the Google Drive API.
 
 This is the only module that imports Google libraries, so tests can substitute
-an in-memory fake. The app must never call Drive delete, trash, or
-permission-changing endpoints; only create, get, and download are used.
+an in-memory fake. The app must never call Drive delete, empty-trash, or
+permission-changing endpoints. The one exception to "never remove" is
+trash_file, used when the operator deletes a photo: it moves that single file
+to Drive's trash, where it can be restored for 30 days.
 """
 
 from django.conf import settings
@@ -140,6 +142,17 @@ class DriveClient:
             fd = getattr(media, "_fd", None)
             if fd is not None:
                 fd.close()
+
+    def trash_file(self, file_id):
+        """Move a file to Drive's trash. A file that does not exist is ignored."""
+        try:
+            self.service.files().update(
+                fileId=file_id, body={"trashed": True}, fields="id,trashed"
+            ).execute()
+        except HttpError as error:
+            if _is_http_status(error, 404):
+                return
+            raise
 
     def open_media(self, file_id):
         """Return a streaming requests response for the file's content.

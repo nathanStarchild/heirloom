@@ -12,10 +12,24 @@ from django.dispatch import receiver
 from django.urls import reverse
 from django.utils import timezone
 
-from .dates import date_bounds, format_partial_date, validate_partial_date
+from .dates import (
+    date_range_bounds,
+    format_date_range,
+    validate_partial_date,
+    validate_range_end,
+)
 
 DATE_PREFIXES = ("date", "associated_date")
-DATE_PARTS = ("year", "month", "day", "earliest", "latest")
+DATE_PARTS = (
+    "year",
+    "month",
+    "day",
+    "end_year",
+    "end_month",
+    "end_day",
+    "earliest",
+    "latest",
+)
 DATE_FIELD_NAMES = frozenset(
     f"{prefix}_{part}" for prefix in DATE_PREFIXES for part in DATE_PARTS
 )
@@ -229,12 +243,19 @@ class Item(models.Model):
     date_year = models.IntegerField(null=True, blank=True)
     date_month = models.IntegerField(null=True, blank=True)
     date_day = models.IntegerField(null=True, blank=True)
+    # An optional end turns the date into a range, e.g. 1900 – 1908.
+    date_end_year = models.IntegerField(null=True, blank=True)
+    date_end_month = models.IntegerField(null=True, blank=True)
+    date_end_day = models.IntegerField(null=True, blank=True)
     date_earliest = models.DateField(null=True, blank=True, editable=False)
     date_latest = models.DateField(null=True, blank=True, editable=False)
 
     associated_date_year = models.IntegerField(null=True, blank=True)
     associated_date_month = models.IntegerField(null=True, blank=True)
     associated_date_day = models.IntegerField(null=True, blank=True)
+    associated_date_end_year = models.IntegerField(null=True, blank=True)
+    associated_date_end_month = models.IntegerField(null=True, blank=True)
+    associated_date_end_day = models.IntegerField(null=True, blank=True)
     associated_date_earliest = models.DateField(null=True, blank=True, editable=False)
     associated_date_latest = models.DateField(null=True, blank=True, editable=False)
 
@@ -268,25 +289,25 @@ class Item(models.Model):
 
     @property
     def display_date(self):
-        return format_partial_date(self.date_year, self.date_month, self.date_day)
+        return format_date_range(*self._date_range("date"))
 
     @property
     def display_associated_date(self):
-        return format_partial_date(
-            self.associated_date_year,
-            self.associated_date_month,
-            self.associated_date_day,
-        )
+        return format_date_range(*self._date_range("associated_date"))
 
     def _date_parts(self, prefix):
         return tuple(
             getattr(self, f"{prefix}_{part}") for part in ("year", "month", "day")
         )
 
+    def _date_range(self, prefix):
+        """The (start, end) partial dates; the end is all None for a single date."""
+        return self._date_parts(prefix), self._date_parts(f"{prefix}_end")
+
     def refresh_date_bounds(self):
         """Recompute derived bounds from components; raises ValidationError."""
         for prefix in DATE_PREFIXES:
-            earliest, latest = date_bounds(*self._date_parts(prefix))
+            earliest, latest = date_range_bounds(*self._date_range(prefix))
             setattr(self, f"{prefix}_earliest", earliest)
             setattr(self, f"{prefix}_latest", latest)
 
@@ -299,10 +320,16 @@ class Item(models.Model):
         super().clean()
         errors = {}
         for prefix in DATE_PREFIXES:
+            start, end = self._date_range(prefix)
             try:
-                validate_partial_date(*self._date_parts(prefix))
+                validate_partial_date(*start)
             except ValidationError as error:
                 errors[f"{prefix}_year"] = error
+                continue
+            try:
+                validate_range_end(start, end)
+            except ValidationError as error:
+                errors[f"{prefix}_end_year"] = error
         if errors:
             raise ValidationError(errors)
 

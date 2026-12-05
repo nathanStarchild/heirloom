@@ -75,3 +75,42 @@ def format_partial_date(year, month, day):
     if day is None:
         return f"{year:04d}-{month:02d}"
     return f"{year:04d}-{month:02d}-{day:02d}"
+
+
+def _is_blank(parts):
+    return all(part is None for part in parts)
+
+
+def validate_range_end(start, end):
+    """Raise ValidationError unless `end` is blank or a valid end for `start`.
+
+    Both are (year, month, day) partial dates; `start` must already be valid.
+    The end must come after the start: it may not begin before the start
+    begins, and must finish after the start finishes.
+    """
+    if _is_blank(end):
+        return
+    validate_partial_date(*end)
+    if _is_blank(start):
+        raise ValidationError("Enter a start date before the end date.")
+    earliest, latest = date_bounds(*start)
+    end_earliest, end_latest = date_bounds(*end)
+    if end_earliest < earliest or end_latest <= latest:
+        raise ValidationError("The end date must be after the start date.")
+
+
+def date_range_bounds(start, end):
+    """Return (earliest, latest) covering a partial date and optional end."""
+    validate_range_end(start, end)
+    earliest, latest = date_bounds(*start)
+    if not _is_blank(end):
+        latest = date_bounds(*end)[1]
+    return earliest, latest
+
+
+def format_date_range(start, end):
+    """Display a partial date, or a range such as 1900 – 1908."""
+    text = format_partial_date(*start)
+    if text and not _is_blank(end):
+        text = f"{text} – {format_partial_date(*end)}"
+    return text

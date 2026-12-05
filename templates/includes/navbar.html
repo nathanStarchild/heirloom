@@ -13,6 +13,9 @@
         <li class="nav-item">
           <a class="nav-link{% if url_name == 'person_list' or url_name == 'person_detail' %} active{% endif %}" {% if url_name == 'person_list' %}aria-current="page" {% endif %}href="{% url 'archive:person_list' %}">People</a>
         </li>
+        <li class="nav-item d-flex align-items-center ms-sm-2 my-1 my-sm-0">
+          <a class="btn btn-primary btn-sm" {% if url_name == 'item_create' %}aria-current="page" {% endif %}href="{% url 'archive:item_create' %}"><i class="bi bi-plus-lg" aria-hidden="true"></i> New item</a>
+        </li>
       </ul>
       <ul class="navbar-nav ms-auto">
         <li class="nav-item">

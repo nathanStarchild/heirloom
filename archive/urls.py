@@ -12,6 +12,7 @@ urlpatterns = [
     path("items/<int:pk>/edit/", views.item_edit, name="item_edit"),
     path("items/<int:pk>/photos/", views.photo_stage, name="photo_stage"),
     path("photos/<int:pk>/upload/", views.photo_upload, name="photo_upload"),
+    path("photos/<int:pk>/delete/", views.photo_delete, name="photo_delete"),
     path("photos/<int:pk>/file/", views.photo_file, name="photo_file"),
     path("capture/", views.capture_connect, name="capture_connect"),
     path(
