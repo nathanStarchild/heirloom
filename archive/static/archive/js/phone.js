@@ -5,6 +5,18 @@
   const POLL_DELAY_MS = 1000;
   const UPLOAD_ATTEMPTS = 3;
   const NIL_ID = "00000000-0000-0000-0000-000000000000";
+  // Time for automatic exposure and white balance to settle before locking.
+  const LOCK_SETTLE_MS = 1500;
+  const LOCKABLE = { exposureMode: "exposure", whiteBalanceMode: "white balance" };
+  const CAMERA_KEYS = [
+    "exposureMode",
+    "whiteBalanceMode",
+    "focusMode",
+    "exposureTime",
+    "iso",
+    "colorTemperature",
+    "exposureCompensation",
+  ];
 
   const root = document.getElementById("phone");
   const data = root.dataset;
@@ -18,6 +30,7 @@
   let busy = false;
   let stopped = false;
   let cameraStarted = false;
+  let appliedLockRequest = 0;
 
   function say(text) {
     document.getElementById("phone-status").textContent = text;
@@ -80,6 +93,20 @@
       default:
         return `The camera could not start (${(error && error.name) || "unknown error"}).`;
     }
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function pick(source, keys) {
+    const out = {};
+    keys.forEach((key) => {
+      if (source[key] !== undefined) {
+        out[key] = source[key];
+      }
+    });
+    return out;
   }
 
   function describeCapabilities(caps) {
@@ -148,11 +175,13 @@
       }
     }
     problem("");
+    const trackCapabilities = track.getCapabilities ? track.getCapabilities() : {};
     reportStatus({
       camera_error: "",
       camera_info: {
         label: track.label,
         photo_capabilities: photoCapabilities ? describeCapabilities(photoCapabilities) : null,
+        track_capabilities: describeCapabilities(pick(trackCapabilities, CAMERA_KEYS)),
       },
     });
     requestWakeLock();
@@ -196,6 +225,61 @@
       }
     }
     return grabVideoFrame();
+  }
+
+  function modes(keys, mode) {
+    const set = {};
+    keys.forEach((key) => {
+      set[key] = mode;
+    });
+    // Only image capture constraints, so the video resolution is untouched.
+    return { advanced: [set] };
+  }
+
+  // Locking lets the camera measure the current scene, then holds the result.
+  async function applyCameraLock(lock) {
+    busy = true;
+    const report = { request: lock.request };
+    try {
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      const keys = Object.keys(LOCKABLE).filter(
+        (key) => Array.isArray(caps[key]) && caps[key].includes("manual") && caps[key].includes("continuous")
+      );
+      if (!keys.length) {
+        report.state = "unsupported";
+        report.message = "This phone's browser cannot lock brightness or colour.";
+      } else {
+        await track.applyConstraints(modes(keys, "continuous"));
+        if (lock.locked) {
+          say("Measuring the light…");
+          await sleep(LOCK_SETTLE_MS);
+          await track.applyConstraints(modes(keys, "manual"));
+        }
+        const settings = track.getSettings();
+        const wanted = lock.locked ? "manual" : "continuous";
+        const held = keys.filter((key) => settings[key] === wanted);
+        report.settings = pick(settings, CAMERA_KEYS);
+        if (lock.locked && !held.length) {
+          report.state = "error";
+          report.message = "The phone ignored the request to lock brightness and colour.";
+        } else {
+          report.state = lock.locked ? "locked" : "auto";
+          report.held = held.map((key) => LOCKABLE[key]);
+          report.unsupported = Object.keys(LOCKABLE)
+            .filter((key) => !held.includes(key))
+            .map((key) => LOCKABLE[key]);
+        }
+      }
+    } catch (error) {
+      report.state = "error";
+      report.message = `The phone could not change its camera settings (${(error && error.name) || "error"}).`;
+    }
+    appliedLockRequest = lock.request;
+    document.getElementById("phone-lock").classList.toggle("d-none", report.state !== "locked");
+    await reportStatus({ camera_lock: report });
+    say("Ready");
+    busy = false;
   }
 
   async function imageSize(blob) {
@@ -311,8 +395,11 @@
             say("Connected. Starting the camera…");
             await startCamera();
           }
+          const lock = body.camera_lock;
           if (!busy) {
-            if (body.capture_id) {
+            if (stream && lock && lock.request !== appliedLockRequest) {
+              applyCameraLock(lock);
+            } else if (body.capture_id) {
               handleCapture(body.capture_id);
             } else if (stream && document.getElementById("phone-status").textContent.startsWith("Connected")) {
               say("Ready");

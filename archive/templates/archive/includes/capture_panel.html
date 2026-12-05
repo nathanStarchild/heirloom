@@ -1,6 +1,7 @@
 <div id="capture-panel" class="border rounded p-3 mb-3"
      {% if item %}data-item="{{ item.pk }}"
      data-create-url="{% url 'archive:capture_create' item.pk %}"
+     {% else %}data-test-url="{% url 'archive:capture_test' %}"
      {% endif %}data-state-url="{% url 'archive:capture_session' %}"
      data-start-url="{% url 'archive:capture_session_start' %}">
   <div class="d-flex flex-wrap align-items-center gap-2">
@@ -36,17 +37,50 @@
     <button type="button" id="cp-take" class="btn btn-primary" disabled><i class="bi bi-camera" aria-hidden="true"></i> Take photo</button>
     <span id="cp-waiting" class="d-none text-body-secondary">Waiting for phone…</span>
   </div>
+  {% else %}
+  <div id="cp-camera" class="d-none mt-3 border-top pt-3">
+    <h2 class="h6">Brightness and colour</h2>
+    <p class="small text-body-secondary mb-2">
+      The phone normally re-adjusts brightness and colour for every photo, so pages can come out lighter or darker.
+      Put a typical page under the camera, then lock the settings so every photo matches. Lock again if the lighting changes.
+    </p>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <span id="cp-lock-badge" class="badge text-bg-secondary">Automatic</span>
+      <span id="cp-lock-detail" class="small"></span>
+      <div class="ms-auto d-flex gap-2">
+        <button type="button" id="cp-lock" class="btn btn-sm btn-primary"><i class="bi bi-lock" aria-hidden="true"></i> <span>Lock brightness and colour</span></button>
+        <button type="button" id="cp-unlock" class="btn btn-sm btn-outline-secondary d-none"><i class="bi bi-unlock" aria-hidden="true"></i> Unlock</button>
+      </div>
+    </div>
+    <h2 class="h6 mt-3">Test photo</h2>
+    <p class="small text-body-secondary mb-2">Take a photo to check focus, fine detail and colour at full size. Test photos are never uploaded.</p>
+    <button type="button" id="cp-test-take" class="btn btn-outline-primary" disabled><i class="bi bi-camera" aria-hidden="true"></i> Take test photo</button>
+    <span id="cp-test-waiting" class="d-none text-body-secondary">Waiting for phone…</span>
+  </div>
+  {% endif %}
   <div id="cp-failed" class="alert alert-danger small d-none mt-3 mb-0" role="alert"></div>
   <div id="cp-review" class="d-none mt-3">
-    <img id="cp-review-image" alt="Photo awaiting review" class="img-fluid rounded border mb-2" style="max-height: 28rem;">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <button type="button" id="cp-zoom" class="btn btn-sm btn-outline-secondary" aria-pressed="false"><i class="bi bi-zoom-in" aria-hidden="true"></i> <span>Full size</span></button>
+      <span class="small text-body-secondary">Click the photo to zoom in on that spot.</span>
+    </div>
+    <div id="cp-review-frame" class="cp-preview rounded border mb-2">
+      <img id="cp-review-image" alt="{% if item %}Photo awaiting review{% else %}Test photo{% endif %}">
+    </div>
     <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+      {% if item %}
       <div class="btn-group btn-group-sm" role="group" aria-label="Rotate photo">
         <button type="button" id="cp-rotate-left" class="btn btn-outline-secondary" title="Rotate anticlockwise" aria-label="Rotate anticlockwise"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i></button>
         <button type="button" id="cp-rotate-right" class="btn btn-outline-secondary" title="Rotate clockwise" aria-label="Rotate clockwise"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
       </div>
+      {% endif %}
       <p id="cp-review-meta" class="small mb-0"></p>
     </div>
+    {% if item %}
+    <p id="cp-review-rotated" class="small text-body-secondary d-none mb-1"></p>
+    {% endif %}
     <p id="cp-review-warning" class="small text-warning-emphasis d-none">This photo was grabbed from the camera preview, so it is lower quality. Check the phone's camera support before relying on it.</p>
+    {% if item %}
     <div class="row g-2 align-items-center">
       <div class="col-sm">
         <input type="text" id="cp-title" class="form-control" maxlength="200" placeholder="Photo title (optional)" aria-label="Photo title">
@@ -57,6 +91,14 @@
         <button type="button" id="cp-discard" class="btn btn-outline-danger">Discard</button>
       </div>
     </div>
+    {% else %}
+    <button type="button" id="cp-discard" class="btn btn-sm btn-outline-secondary">Clear test photo</button>
+    {% endif %}
   </div>
-  {% endif %}
 </div>
+<style>
+  .cp-preview { overflow: auto; max-height: 80vh; cursor: zoom-in; background: var(--bs-tertiary-bg); }
+  .cp-preview img { display: block; max-width: 100%; max-height: 28rem; margin: 0 auto; }
+  .cp-preview.is-full { cursor: zoom-out; }
+  .cp-preview.is-full img { max-width: none; max-height: none; margin: 0; }
+</style>

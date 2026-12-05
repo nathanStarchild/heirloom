@@ -99,7 +99,10 @@ def attention(request):
 
     for photo in pending_photos().select_related("item"):
         group(photo.item)["photos"].append(photo)
-    captures = Capture.objects.filter(status=Capture.Status.RECEIVED)
+    # Test photos from the Connect phone page are never uploaded.
+    captures = Capture.objects.filter(
+        status=Capture.Status.RECEIVED, item__isnull=False
+    )
     for capture in captures.select_related("item").order_by("requested_at"):
         group(capture.item)["captures"].append(capture)
     ordered = sorted(groups.values(), key=lambda g: (g["item"].title, g["item"].pk))

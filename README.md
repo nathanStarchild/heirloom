@@ -98,7 +98,14 @@ a viewfinder only; it never receives Item details.
 3. Choose **Take photo**. The phone takes a full-resolution photo and sends it
    to the laptop, which shows it for review with its pixel size, file size and
    capture method. **Upload** adds it as the Item's next photo and uploads it to
-   Drive; **Retake** replaces it; **Discard** drops it.
+   Drive; **Retake** replaces it; **Discard** drops it. Click the photo to see
+   it at full size. Any rotation you apply is applied to the next photo too.
+
+The **Connect phone** page can also lock the phone's exposure and white balance
+(**Lock brightness and colour**), so pages do not come out lighter or darker
+from shot to shot, and take a full-size **test photo** that is never uploaded.
+Locking depends on the phone's Chrome supporting manual exposure or white
+balance; the page shows what was locked.
 
 Only one session is active at a time and it is not tied to an Item. A session
 that is denied, disconnected (no contact for 15 seconds) or ended is never

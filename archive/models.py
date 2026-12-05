@@ -521,6 +521,12 @@ class CaptureSession(models.Model):
     phone_last_seen = models.DateTimeField(null=True, blank=True)
     camera_error = models.TextField(blank=True)
     camera_info = models.JSONField(default=dict, blank=True)
+    # The laptop's wish for the phone camera. Each request bumps the counter,
+    # so pressing Lock again makes the phone measure the light afresh.
+    camera_lock = models.BooleanField(default=False)
+    camera_lock_request = models.PositiveIntegerField(default=0)
+    # What the phone last reported doing about a lock request.
+    camera_lock_status = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     ended_at = models.DateTimeField(null=True, blank=True)
 
@@ -548,7 +554,11 @@ def capture_file_name(capture_id, extension):
 
 
 class Capture(models.Model):
-    """A photo taken by the phone that the operator has not yet reviewed."""
+    """A photo taken by the phone that the operator has not yet reviewed.
+
+    A capture without an item is a test photo from the Connect phone page. It
+    is only for checking the camera and can never be uploaded.
+    """
 
     class Status(models.TextChoices):
         REQUESTED = "requested", "Requested"
@@ -567,7 +577,13 @@ class Capture(models.Model):
     session = models.ForeignKey(
         CaptureSession, on_delete=models.PROTECT, related_name="captures"
     )
-    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="captures")
+    item = models.ForeignKey(
+        Item,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="captures",
+    )
     status = models.CharField(
         max_length=10,
         choices=Status.choices,
@@ -582,6 +598,8 @@ class Capture(models.Model):
     width = models.PositiveIntegerField(default=0)
     height = models.PositiveIntegerField(default=0)
     method = models.CharField(max_length=21, choices=Method.choices, blank=True)
+    # Quarter turns clockwise applied to the file since the phone sent it.
+    rotation = models.PositiveSmallIntegerField(default=0)
     error = models.TextField(blank=True)
     photo = models.OneToOneField(
         Photo,

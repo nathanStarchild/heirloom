@@ -39,6 +39,10 @@ def _session_json(request, session):
         "phone_last_seen": session.phone_last_seen,
         "camera_error": session.camera_error,
         "camera_info": session.camera_info,
+        "camera_lock": session.camera_lock,
+        "camera_lock_request": session.camera_lock_request,
+        "camera_lock_status": session.camera_lock_status,
+        "lock_url": reverse("archive:capture_session_lock", args=[session.pk]),
         "approve_url": reverse("archive:capture_session_approve", args=[session.pk]),
         "deny_url": reverse("archive:capture_session_deny", args=[session.pk]),
         "end_url": reverse("archive:capture_session_end", args=[session.pk]),
@@ -76,6 +80,8 @@ def _capture_json(capture):
         "height": capture.height,
         "size": capture.size,
         "method": capture.method,
+        "rotation": capture.rotation,
+        "test": capture.item_id is None,
         "file_url": _capture_file_url(capture),
         "accept_url": reverse("archive:capture_accept", args=[capture.pk]),
         "retake_url": reverse("archive:capture_retake", args=[capture.pk]),
@@ -100,6 +106,9 @@ def session_state(request):
     if item_id.isdigit():
         item = Item.objects.filter(pk=int(item_id)).first()
         capture = service.latest_capture(item) if item else None
+    elif not item_id:
+        # The Connect phone page shows test photos.
+        capture = service.latest_test_capture()
     return JsonResponse(
         {
             "session": _session_json(request, session),
@@ -130,6 +139,25 @@ def session_deny(request, pk):
 @require_POST
 def session_end(request, pk):
     return _session_action(request, pk, service.end)
+
+
+@require_POST
+def session_lock(request, pk):
+    locked = request.POST.get("locked", "")
+    if locked not in ("true", "false"):
+        return _error("Choose whether to lock the camera.", 400)
+    return _session_action(
+        request, pk, lambda session: service.set_camera_lock(session, locked == "true")
+    )
+
+
+@require_POST
+def capture_test(request):
+    try:
+        capture = service.request_test_capture()
+    except CaptureError as error:
+        return _error(str(error), 409)
+    return JsonResponse({"capture": _capture_json(capture)}, status=201)
 
 
 @require_GET
@@ -298,6 +326,10 @@ def phone_poll(request, session):
         {
             "state": session.status,
             "capture_id": str(capture.pk) if requested else None,
+            "camera_lock": {
+                "locked": session.camera_lock,
+                "request": session.camera_lock_request,
+            },
         }
     )
 
@@ -308,16 +340,20 @@ def phone_status(request, session):
     try:
         body = json.loads(request.body or b"{}")
         info = body.get("camera_info")
-        error = str(body.get("camera_error") or "")
-        if info is not None and not isinstance(info, dict):
-            raise ValueError("camera_info must be an object")
+        lock = body.get("camera_lock")
+        error = body.get("camera_error")
+        error = None if error is None else str(error)
+        for value in (info, lock):
+            if value is not None and not isinstance(value, dict):
+                raise ValueError("camera details must be objects")
     except (ValueError, AttributeError):
         return _error("Invalid status report.", 400)
-    if info is not None and len(json.dumps(info)) > service.MAX_CAMERA_INFO_BYTES:
-        return _error("Camera information is too large.", 400)
+    for value in (info, lock):
+        if value is not None and len(json.dumps(value)) > service.MAX_CAMERA_INFO_BYTES:
+            return _error("Camera information is too large.", 400)
     if session.status != CaptureSession.Status.CONNECTED:
         return _error("The phone has not been approved yet.", 409)
-    service.update_camera(session, info=info, error=error)
+    service.update_camera(session, info=info, error=error, lock_status=lock)
     return JsonResponse({"ok": True})
 
 

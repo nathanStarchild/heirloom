@@ -24,7 +24,15 @@
   const stateUrl = $panel.attr("data-state-url");
   const startUrl = $panel.attr("data-start-url");
   const createUrl = $panel.attr("data-create-url");
+  const testUrl = $panel.attr("data-test-url");
   const itemId = $panel.attr("data-item");
+  const ZOOM_KEY = "heirloom-preview-zoom";
+  const LOCK_BADGES = {
+    locked: ["text-bg-success", "Locked"],
+    auto: ["text-bg-secondary", "Automatic"],
+    unsupported: ["text-bg-warning", "Cannot lock"],
+    error: ["text-bg-danger", "Lock failed"],
+  };
 
   let state = { session: null, capture: null };
   let pollTimer = null;
@@ -45,6 +53,80 @@
     }
     const seconds = Math.max(0, Math.round((Date.now() - new Date(session.phone_last_seen)) / 1000));
     return `Last seen ${seconds} s ago`;
+  }
+
+  function exposureText(settings) {
+    const parts = [];
+    // exposureTime is in units of 100 microseconds.
+    const seconds = settings.exposureTime / 10000;
+    if (seconds > 0) {
+      parts.push(seconds >= 1 ? `${seconds.toFixed(1)} s` : `1/${Math.round(1 / seconds)} s`);
+    }
+    if (settings.iso) {
+      parts.push(`ISO ${Math.round(settings.iso)}`);
+    }
+    if (settings.colorTemperature) {
+      parts.push(`${Math.round(settings.colorTemperature)} K`);
+    }
+    return parts.join(" · ");
+  }
+
+  function renderLock(session, connected) {
+    $("#cp-camera").toggleClass("d-none", !connected);
+    if (!connected) {
+      return;
+    }
+    const report = session.camera_lock_status || {};
+    const pending = (report.request || 0) !== session.camera_lock_request;
+    let badge;
+    let detail = "";
+    if (pending) {
+      badge = ["text-bg-info", session.camera_lock ? "Locking…" : "Unlocking…"];
+      detail = session.camera_lock ? "The phone is measuring the light." : "";
+    } else {
+      badge = LOCK_BADGES[report.state] || LOCK_BADGES.auto;
+      if (report.message) {
+        detail = report.message;
+      } else if (report.state === "locked") {
+        const held = (report.held || []).join(" and ");
+        const notHeld = (report.unsupported || []).length
+          ? ` This phone cannot lock ${report.unsupported.join(" or ")}.`
+          : "";
+        const values = exposureText(report.settings || {});
+        detail = `Holding ${held}${values ? ` (${values})` : ""}.${notHeld}`;
+      }
+    }
+    $("#cp-lock-badge").attr("class", `badge ${badge[0]}`).text(badge[1]);
+    $("#cp-lock-detail").text(detail);
+    $("#cp-lock").prop("disabled", pending).find("span").text(
+      session.camera_lock ? "Lock again" : "Lock brightness and colour"
+    );
+    $("#cp-unlock").toggleClass("d-none", !session.camera_lock).prop("disabled", pending);
+  }
+
+  function zoomedIn() {
+    return localStorage.getItem(ZOOM_KEY) === "full";
+  }
+
+  // Shows the photo at its real pixel size, centred on a point given as
+  // fractions of its width and height.
+  function setZoom(full, fx = 0.5, fy = 0.5) {
+    localStorage.setItem(ZOOM_KEY, full ? "full" : "fit");
+    const frame = document.getElementById("cp-review-frame");
+    const image = document.getElementById("cp-review-image");
+    if (!frame || !image) {
+      return;
+    }
+    frame.classList.toggle("is-full", full);
+    $("#cp-zoom")
+      .attr("aria-pressed", String(full))
+      .find("span")
+      .text(full ? "Fit" : "Full size");
+    $("#cp-zoom i").attr("class", full ? "bi bi-zoom-out" : "bi bi-zoom-in");
+    if (full) {
+      frame.scrollLeft = fx * image.clientWidth - frame.clientWidth / 2;
+      frame.scrollTop = fy * image.clientHeight - frame.clientHeight / 2;
+    }
   }
 
   function render() {
@@ -83,7 +165,13 @@
         details.push(`Camera: ${info}`);
       }
     }
+    if (connected && session.camera_lock) {
+      details.push("Brightness and colour locked");
+    }
     $("#cp-details").text(details.filter(Boolean).join(" · "));
+    renderLock(session || {}, connected);
+    $("#cp-test-take").prop("disabled", !connected || !!inProgress);
+    $("#cp-test-waiting").toggleClass("d-none", !inProgress);
     const cameraError = session ? session.camera_error : "";
     $("#cp-camera-error").text(cameraError).toggleClass("d-none", !cameraError);
 
@@ -111,6 +199,9 @@
       $("#cp-review-meta").text(
         `${capture.width} × ${capture.height} px · ${formatSize(capture.size)} · ${METHODS[capture.method] || capture.method}`
       );
+      $("#cp-review-rotated")
+        .toggleClass("d-none", !capture.rotation)
+        .text(`Turned ${capture.rotation * 90}° clockwise. The next photo will be turned the same way.`);
       $("#cp-review-warning").toggleClass("d-none", capture.method !== "video_frame");
     } else {
       reviewCaptureId = null;
@@ -132,7 +223,7 @@
     }
     polling = true;
     try {
-      const result = await fetchJSON(stateUrl, { method: "GET", data: { item: itemId } });
+      const result = await fetchJSON(stateUrl, { method: "GET", data: itemId ? { item: itemId } : {} });
       if (result.ok && result.data) {
         state = result.data;
         render();
@@ -196,6 +287,29 @@
   $("#cp-rotate-right").on("click", function () {
     act(this, state.capture.rotate_url, { direction: "clockwise" });
   });
+  $("#cp-lock").on("click", function () {
+    act(this, state.session.lock_url, { locked: "true" });
+  });
+  $("#cp-unlock").on("click", function () {
+    act(this, state.session.lock_url, { locked: "false" });
+  });
+  $("#cp-test-take").on("click", function () {
+    act(this, testUrl);
+  });
+  $("#cp-zoom").on("click", function () {
+    setZoom(!zoomedIn());
+  });
+  $("#cp-review-image")
+    .on("click", function (event) {
+      if (zoomedIn()) {
+        setZoom(false);
+      } else {
+        setZoom(true, event.offsetX / this.clientWidth, event.offsetY / this.clientHeight);
+      }
+    })
+    .on("load", function () {
+      setZoom(zoomedIn());
+    });
   $("#cp-discard").on("click", function () {
     act(this, state.capture.discard_url);
   });

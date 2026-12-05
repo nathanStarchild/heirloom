@@ -46,17 +46,25 @@ Someone comfortable with computers does this once.
 2. On the phone (same Wi-Fi), scan the QR code and open the link.
 3. On the laptop, click **Allow** when the phone asks to join. Click **Deny** if
    you do not recognise it.
-4. Lay the first page flat and click **Take photo**. The photo appears on the
-   laptop.
-5. Check the photo. If it is sideways or upside down, use the rotate buttons
-   beside the photo details; rotating does not reduce quality. Then choose:
+4. Optional, but recommended: on the **Connect phone** page (in the navbar), put
+   a typical page under the camera and click **Lock brightness and colour**.
+   This stops the phone re-adjusting so photos come out lighter or darker.
+   Click **Lock again** if the lighting changes, or **Unlock** to go back to
+   automatic. Some phones cannot lock colour; the page says so. Click **Take
+   test photo** to check focus and detail; test photos are never uploaded.
+5. Lay the first page flat and click **Take photo**. The photo appears on the
+   laptop. Click it to zoom in to full size on that spot, and click again to
+   fit it back on screen.
+6. Check the photo. If it is sideways or upside down, use the rotate buttons
+   beside the photo details; rotating does not reduce quality. The next photo
+   is turned the same way automatically. Then choose:
    - **Upload** to keep it;
    - **Retake** to take it again;
    - **Discard** to throw it away.
-6. Photograph the pages in order, first page first. Photos are numbered in the
+7. Photograph the pages in order, first page first. Photos are numbered in the
    order you upload them.
-7. Keep the phone screen on and awake while you work.
-8. If you upload a photo by mistake, click **Delete** beside it in the photo
+8. Keep the phone screen on and awake while you work.
+9. If you upload a photo by mistake, click **Delete** beside it in the photo
    list and confirm. An uploaded photo goes to Google Drive's trash, where it
    can be restored for 30 days. A photo that has not uploaded yet is gone for
    good. You cannot delete a photo while it is uploading; wait a moment.

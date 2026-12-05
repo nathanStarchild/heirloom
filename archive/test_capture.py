@@ -191,7 +191,14 @@ class PhoneTokenTests(CaptureTestCase):
     def test_poll_reports_state_and_requested_capture(self):
         self.connect()
         data = self.phone_get("archive:phone_poll").json()
-        self.assertEqual(data, {"state": "connected", "capture_id": None})
+        self.assertEqual(
+            data,
+            {
+                "state": "connected",
+                "capture_id": None,
+                "camera_lock": {"locked": False, "request": 0},
+            },
+        )
         capture = service.request_capture(self.item)
         data = self.phone_get("archive:phone_poll").json()
         self.assertEqual(data["capture_id"], str(capture.pk))
@@ -220,6 +227,146 @@ class PhoneTokenTests(CaptureTestCase):
             "archive:phone_status", data="[1]", content_type="application/json"
         )
         self.assertEqual(bad.status_code, 400)
+        bad_lock = self.phone_post(
+            "archive:phone_status",
+            data=json.dumps({"camera_lock": "locked"}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_lock.status_code, 400)
+
+
+class CameraLockTests(CaptureTestCase):
+    def lock(self, locked="true"):
+        return self.laptop.post(
+            reverse("archive:capture_session_lock", args=[self.session.pk]),
+            {"locked": locked},
+        )
+
+    def test_lock_request_reaches_phone_and_report_reaches_laptop(self):
+        self.connect()
+        response = self.lock()
+        self.assertEqual(response.status_code, 200)
+        session = response.json()["session"]
+        self.assertTrue(session["camera_lock"])
+        self.assertEqual(session["camera_lock_request"], 1)
+        poll = self.phone_get("archive:phone_poll").json()
+        self.assertEqual(poll["camera_lock"], {"locked": True, "request": 1})
+
+        report = {"request": 1, "state": "locked", "held": ["exposure"]}
+        self.phone_post(
+            "archive:phone_status",
+            data=json.dumps({"camera_lock": report}),
+            content_type="application/json",
+        )
+        state = self.laptop.get(reverse("archive:capture_session")).json()
+        self.assertEqual(state["session"]["camera_lock_status"], report)
+
+    def test_lock_report_keeps_camera_error_and_info(self):
+        self.connect()
+        service.update_camera(self.session, info={"label": "Back"}, error="Blocked")
+        self.phone_post(
+            "archive:phone_status",
+            data=json.dumps({"camera_lock": {"request": 0, "state": "auto"}}),
+            content_type="application/json",
+        )
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.camera_error, "Blocked")
+        self.assertEqual(self.session.camera_info, {"label": "Back"})
+
+    def test_lock_again_and_unlock_bump_the_request(self):
+        self.connect()
+        self.lock()
+        self.lock()
+        session = self.lock("false").json()["session"]
+        self.assertFalse(session["camera_lock"])
+        self.assertEqual(session["camera_lock_request"], 3)
+
+    def test_lock_needs_connected_phone_and_valid_choice(self):
+        self.connect()
+        self.assertEqual(self.lock("maybe").status_code, 400)
+        service.end(self.session)
+        self.assertEqual(self.lock().status_code, 409)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.camera_lock_request, 0)
+
+
+class TestPhotoTests(CaptureTestCase):
+    def take_test(self, data=b"\xff\xd8test"):
+        response = self.laptop.post(reverse("archive:capture_test"))
+        self.assertEqual(response.status_code, 201)
+        capture = Capture.objects.get(pk=response.json()["capture"]["id"])
+        self.phone_post("archive:phone_capture_start", capture.pk)
+        self.assertEqual(self.phone_upload(capture, data=data).status_code, 200)
+        capture.refresh_from_db()
+        return capture
+
+    def test_test_photo_shown_on_connect_page_only(self):
+        self.connect()
+        capture = self.take_test(data=b"detail")
+        self.assertIsNone(capture.item)
+        state = self.laptop.get(reverse("archive:capture_session")).json()
+        self.assertEqual(state["capture"]["id"], str(capture.pk))
+        self.assertTrue(state["capture"]["test"])
+        file = self.laptop.get(state["capture"]["file_url"])
+        self.assertEqual(b"".join(file.streaming_content), b"detail")
+        item_state = self.laptop.get(
+            reverse("archive:capture_session"), {"item": self.item.pk}
+        ).json()
+        self.assertIsNone(item_state["capture"])
+        attention = self.laptop.get(reverse("archive:attention"))
+        self.assertNotContains(attention, str(capture.pk))
+
+    def test_test_photo_cannot_be_uploaded(self):
+        self.connect()
+        capture = self.take_test()
+        response = self.laptop.post(
+            reverse("archive:capture_accept", args=[capture.pk])
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Photo.objects.count(), 0)
+        capture.refresh_from_db()
+        self.assertEqual(capture.status, Capture.Status.RECEIVED)
+
+    def test_new_test_photo_replaces_the_last(self):
+        self.connect()
+        first = self.take_test()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.laptop.post(reverse("archive:capture_test"))
+        first.refresh_from_db()
+        self.assertEqual(first.status, Capture.Status.DISCARDED)
+        self.assertEqual(list((self.staging / "captures").iterdir()), [])
+
+    def test_new_session_clears_test_photo(self):
+        self.connect()
+        capture = self.take_test()
+        with self.captureOnCommitCallbacks(execute=True):
+            service.start_session()
+        capture.refresh_from_db()
+        self.assertEqual(capture.status, Capture.Status.DISCARDED)
+        self.assertEqual(list((self.staging / "captures").iterdir()), [])
+
+    def test_test_photo_needs_connected_idle_phone(self):
+        self.assertEqual(
+            self.laptop.post(reverse("archive:capture_test")).status_code, 409
+        )
+        self.connect()
+        service.request_capture(self.item)
+        response = self.laptop.post(reverse("archive:capture_test"))
+        self.assertEqual(response.status_code, 409)
+
+    def test_test_photo_does_not_block_item_photos(self):
+        self.connect()
+        self.take_test()
+        self.assertEqual(self.take().status, Capture.Status.RECEIVED)
+
+    def test_test_photo_ignores_remembered_rotation(self):
+        self.connect()
+        capture = self.take(data=jpeg_bytes())
+        service.rotate(capture)
+        service.discard(capture)
+        test = self.take_test(data=jpeg_bytes())
+        self.assertEqual(test.rotation, 0)
+        self.assertEqual((test.width, test.height), (4000, 3000))
 
 
 class TimeoutTests(CaptureTestCase):
@@ -584,6 +731,61 @@ class ReviewTests(CaptureTestCase):
         service.discard(capture)
         self.assertEqual(self.rotate(capture).status_code, 409)
 
+    def test_next_photo_gets_the_previous_rotation(self):
+        self.connect()
+        first = self.take(data=jpeg_bytes())
+        self.assertEqual(first.rotation, 0)
+        self.rotate(first)
+        self.rotate(first)
+        self.rotate(first)
+        first.refresh_from_db()
+        self.assertEqual(first.rotation, 3)
+        self.accept(first)
+
+        second = self.take(data=jpeg_bytes())
+        self.assertEqual(second.rotation, 3)
+        self.assertEqual((second.width, second.height), (3000, 4000))
+        with Image.open(self.staging / second.file.name) as image:
+            self.assertEqual(image.getexif()[0x0112], 8)
+        state = self.laptop.get(
+            reverse("archive:capture_session"), {"item": self.item.pk}
+        ).json()
+        self.assertEqual(state["capture"]["rotation"], 3)
+        self.assertEqual(
+            state["capture"]["size"], (self.staging / second.file.name).stat().st_size
+        )
+
+        self.rotate(second)
+        self.accept(second)
+        third = self.take(data=jpeg_bytes())
+        self.assertEqual(third.rotation, 0)
+        with Image.open(self.staging / third.file.name) as image:
+            self.assertNotIn(0x0112, image.getexif())
+
+    def test_half_turn_is_remembered_after_discard(self):
+        self.connect()
+        first = self.take(data=jpeg_bytes())
+        self.rotate(first)
+        self.rotate(first)
+        service.discard(first)
+        second = self.take(data=jpeg_bytes())
+        self.assertEqual(second.rotation, 2)
+        self.assertEqual((second.width, second.height), (4000, 3000))
+        with Image.open(self.staging / second.file.name) as image:
+            self.assertEqual(image.getexif()[0x0112], 3)
+
+    def test_unrotatable_photo_is_kept_as_sent(self):
+        self.connect()
+        first = self.take(data=jpeg_bytes())
+        self.rotate(first)
+        self.accept(first)
+        second = self.take(data=b"\xff\xd8photo")
+        self.assertEqual(second.rotation, 0)
+        self.assertEqual((second.width, second.height), (4000, 3000))
+        self.assertEqual(
+            (self.staging / second.file.name).read_bytes(), b"\xff\xd8photo"
+        )
+
     def test_retake_replaces_only_the_unconfirmed_capture(self):
         self.connect()
         kept = Photo.objects.create(item=self.item, status=Photo.Status.PENDING)
@@ -708,7 +910,7 @@ class PhonePageTests(CaptureTestCase):
             self.assertNotIn(self.item.title, text)
             self.assertNotIn(str(self.item.pk), text.replace(str(capture.pk), ""))
         poll = self.phone_get("archive:phone_poll").json()
-        self.assertEqual(set(poll), {"state", "capture_id"})
+        self.assertEqual(set(poll), {"state", "capture_id", "camera_lock"})
 
 
 class ItemPageCaptureTests(CaptureTestCase):
@@ -716,6 +918,9 @@ class ItemPageCaptureTests(CaptureTestCase):
         view = self.laptop.get(self.item.get_absolute_url())
         self.assertContains(view, 'id="capture-panel"')
         self.assertContains(view, "capture.js")
+        self.assertContains(view, 'id="cp-zoom"')
+        self.assertNotContains(view, 'id="cp-test-take"')
+        self.assertNotContains(view, 'id="cp-lock"')
         edit = self.laptop.get(reverse("archive:item_edit", args=[self.item.pk]))
         self.assertNotContains(edit, 'id="capture-panel"')
         new = self.laptop.get(reverse("archive:item_create"))
@@ -729,6 +934,10 @@ class ConnectPageTests(CaptureTestCase):
         self.assertContains(response, "capture.js")
         self.assertNotContains(response, "data-item=")
         self.assertNotContains(response, 'id="cp-take"')
+        self.assertNotContains(response, 'id="cp-accept"')
+        self.assertContains(response, 'id="cp-lock"')
+        self.assertContains(response, 'id="cp-test-take"')
+        self.assertContains(response, reverse("archive:capture_test"))
         self.assertContains(response, reverse("archive:capture_connect"))
 
     def test_navbar_link_on_other_pages(self):

@@ -37,6 +37,12 @@ urlpatterns = [
         name="capture_session_end",
     ),
     path(
+        "capture/session/<int:pk>/lock/",
+        capture_views.session_lock,
+        name="capture_session_lock",
+    ),
+    path("capture/test/", capture_views.capture_test, name="capture_test"),
+    path(
         "capture/session/<int:pk>/qr.svg",
         capture_views.session_qr,
         name="capture_session_qr",

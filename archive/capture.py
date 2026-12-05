@@ -17,6 +17,7 @@ from django.conf import settings
 from django.core.files import File
 from django.db import IntegrityError, transaction
 from django.db.models import F
+from django.db.models.functions import Mod
 from django.urls import reverse
 from django.utils import timezone
 
@@ -35,6 +36,12 @@ TAKING_TIMEOUT = timedelta(seconds=180)
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 MAX_USER_AGENT = 300
 MAX_CAMERA_INFO_BYTES = 20_000
+LIVE_STATUSES = (
+    Capture.Status.REQUESTED,
+    Capture.Status.TAKING,
+    Capture.Status.RECEIVED,
+    Capture.Status.FAILED,
+)
 
 
 class CaptureError(Exception):
@@ -76,6 +83,7 @@ def start_session():
             Capture.objects.filter(session_id__in=ids),
             "The session was ended before the photo arrived.",
         )
+        _discard_test_captures()
         return CaptureSession.objects.create()
 
 
@@ -158,13 +166,27 @@ def touch(session):
     ).update(phone_last_seen=timezone.now())
 
 
-def update_camera(session, info=None, error=""):
-    changes = {"camera_error": error[:1000]}
+def update_camera(session, info=None, error=None, lock_status=None):
+    changes = {}
+    if error is not None:
+        changes["camera_error"] = error[:1000]
     if info is not None:
         changes["camera_info"] = info
-    CaptureSession.objects.filter(
-        pk=session.pk, status=CaptureSession.Status.CONNECTED
-    ).update(**changes)
+    if lock_status is not None:
+        changes["camera_lock_status"] = lock_status
+    if changes:
+        CaptureSession.objects.filter(
+            pk=session.pk, status=CaptureSession.Status.CONNECTED
+        ).update(**changes)
+
+
+def set_camera_lock(session, locked):
+    """Ask the phone to hold (or release) its exposure and white balance."""
+    return bool(
+        CaptureSession.objects.filter(
+            pk=session.pk, status=CaptureSession.Status.CONNECTED
+        ).update(camera_lock=locked, camera_lock_request=F("camera_lock_request") + 1)
+    )
 
 
 def session_for_phone_token(token):
@@ -187,22 +209,53 @@ def outstanding_capture(session):
 def latest_capture(item):
     """The item's newest capture if it is in progress, awaiting review or failed."""
     capture = item.captures.first()
-    live = (
-        Capture.Status.REQUESTED,
-        Capture.Status.TAKING,
-        Capture.Status.RECEIVED,
-        Capture.Status.FAILED,
-    )
-    return capture if capture and capture.status in live else None
+    return capture if capture and capture.status in LIVE_STATUSES else None
 
 
-def request_capture(item):
-    """Ask the connected phone for a photo of this item."""
+def latest_test_capture():
+    """The newest test photo if it is in progress, awaiting a look or failed."""
+    capture = Capture.objects.filter(item__isnull=True).first()
+    return capture if capture and capture.status in LIVE_STATUSES else None
+
+
+def _connected_session():
     session = current_session()
     if session is None or session.status != CaptureSession.Status.CONNECTED:
         raise CaptureError("The phone is not connected.")
     if outstanding_capture(session):
         raise CaptureError("The phone is already taking a photo.")
+    return session
+
+
+def _discard_test_captures():
+    """Discard received test photos and delete their files after commit."""
+    old = list(
+        Capture.objects.filter(item__isnull=True, status=Capture.Status.RECEIVED)
+    )
+    Capture.objects.filter(pk__in=[capture.pk for capture in old]).update(
+        status=Capture.Status.DISCARDED
+    )
+    for capture in old:
+        transaction.on_commit(lambda capture=capture: delete_capture_file(capture))
+
+
+def request_test_capture():
+    """Ask the connected phone for a test photo, replacing any earlier one."""
+    session = _connected_session()
+    with transaction.atomic():
+        _discard_test_captures()
+        try:
+            with transaction.atomic():
+                return Capture.objects.create(
+                    session=session, item=None, requested_at=timezone.now()
+                )
+        except IntegrityError:
+            raise CaptureError("Another photo is already in progress.")
+
+
+def request_capture(item):
+    """Ask the connected phone for a photo of this item."""
+    session = _connected_session()
     if item.captures.filter(status=Capture.Status.RECEIVED).exists():
         raise CaptureError(
             "This item has a photo waiting for review. Upload, retake or discard it."
@@ -277,6 +330,13 @@ def receive(capture, uploaded_file, width, height, method):
     if size == 0:
         os.unlink(tmp.name)
         raise CaptureError("The photo was empty.")
+    rotation = 0
+    if capture.item_id:
+        rotation = _apply_rotation(Path(tmp.name), content_type, remembered_rotation())
+        if rotation:
+            size = os.stat(tmp.name).st_size
+            if rotation % 2:
+                width, height = height, width
     os.replace(tmp.name, final_path)
 
     changed = Capture.objects.filter(
@@ -289,6 +349,7 @@ def receive(capture, uploaded_file, width, height, method):
         width=width,
         height=height,
         method=method,
+        rotation=rotation,
         error="",
         received_at=timezone.now(),
     )
@@ -299,6 +360,34 @@ def receive(capture, uploaded_file, width, height, method):
     return capture
 
 
+def remembered_rotation():
+    """The rotation the operator left on the most recent item photo."""
+    rotation = (
+        Capture.objects.filter(item__isnull=False, received_at__isnull=False)
+        .order_by("-received_at")
+        .values_list("rotation", flat=True)
+        .first()
+    )
+    return rotation or 0
+
+
+def _apply_rotation(path, content_type, turns):
+    """Rotate a new file by quarter turns; returns the turns actually applied."""
+    if not turns:
+        return 0
+    try:
+        if turns == 3:
+            rotate_file(path, content_type, clockwise=False)
+        else:
+            for _ in range(turns):
+                rotate_file(path, content_type, clockwise=True)
+    except RotationError as error:
+        # A file that cannot be rotated is kept as the phone sent it.
+        logger.warning("Could not apply the remembered rotation: %s", error)
+        return 0
+    return turns
+
+
 def _photo_filename(capture):
     ext = _extension("", capture.content_type)
     return f"{capture.item_id:05d}-capture{ext}"
@@ -306,6 +395,8 @@ def _photo_filename(capture):
 
 def accept(capture, title=""):
     """Turn a received capture into a pending Photo. Repeating returns the same one."""
+    if capture.item_id is None:
+        raise CaptureError("Test photos cannot be uploaded.")
     with transaction.atomic():
         claimed = Capture.objects.filter(
             pk=capture.pk, status=Capture.Status.RECEIVED
@@ -332,13 +423,20 @@ def accept(capture, title=""):
 
 
 def rotate(capture, clockwise=True):
-    """Turn a received capture a quarter turn before it is accepted."""
+    """Turn a received capture a quarter turn before it is accepted.
+
+    The capture's total rotation is remembered and applied to the next photo.
+    """
     # The transaction holds SQLite's write lock, so accept, discard and other
     # rotations cannot run against the file at the same time.
     with transaction.atomic():
         changed = Capture.objects.filter(
             pk=capture.pk, status=Capture.Status.RECEIVED
-        ).update(width=F("height"), height=F("width"))
+        ).update(
+            width=F("height"),
+            height=F("width"),
+            rotation=Mod(F("rotation") + (1 if clockwise else 3), 4),
+        )
         if not changed:
             raise CaptureError("This photo is not waiting for review.")
         capture.refresh_from_db()
@@ -372,7 +470,10 @@ def retake(capture):
         ).update(status=Capture.Status.DISCARDED)
         if not changed:
             raise CaptureError("This photo is not waiting for review.")
-        new = request_capture(capture.item)
+        if capture.item_id is None:
+            new = request_test_capture()
+        else:
+            new = request_capture(capture.item)
         transaction.on_commit(lambda: delete_capture_file(capture))
     return new
 
